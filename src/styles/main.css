@@ -337,6 +337,13 @@ body {
   }
 }
 
+/* The same spinner in front of the sync text in the settings */
+.sync-spinner {
+  display: inline-block;
+  color: var(--nb-status-warning);
+  animation: spin 1s linear infinite;
+}
+
 /* Progress bar — shown only while syncing */
 .sync-progress {
   display: none;
@@ -352,6 +359,13 @@ body {
 .sync-status[data-status="syncing"] .sync-progress {
   display: block;
   animation: sync-progress-slide 1.4s ease-in-out infinite;
+}
+
+/* Size of the work is known: the bar fills instead of sliding */
+.sync-status[data-status="syncing"] .sync-progress[data-determinate] {
+  left: 0;
+  animation: none;
+  transition: width 0.25s ease-out;
 }
 
 @keyframes sync-progress-slide {
@@ -745,6 +759,18 @@ body {
 
 .confirm-message-warning {
   color: var(--nb-status-warning);
+}
+
+/* Rating request (appRating.js): three answers stacked full width, the
+   positive one first, so none is squeezed off a phone screen. */
+.rating-request-actions {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* Focused as a whole when it opens, so the ring would frame the dialog */
+.rating-request:focus {
+  outline: none;
 }
 
 /* Per-run option in the recognition confirmation dialog.

@@ -9,6 +9,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MockWebDAVServer, wireMockServer } from "./__fixtures__/mockWebDAVServer.js";
 import { downloadAllData, fullSync, syncNotebooks, syncNotes } from "./nextcloudSync.js";
 import { saveNote } from "./storage.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
+import { getProvider } from "./sync_providers/registry.js";
 
 // --- Mocks ---
 
@@ -59,6 +61,11 @@ vi.mock("./storage.js", async (importOriginal) => {
     ...actual,
     saveFile: vi.fn(() => Promise.resolve("file-id")),
     getFile: vi.fn(() => Promise.resolve(new Blob(["test"], { type: "text/plain" }))),
+    // The type and size of what getFile gives, as storage.js reads them without the content
+    getFileInfo: vi.fn(async (id) => {
+      const blob = await (await import("./storage.js")).getFile(id);
+      return blob ? { type: blob.type, size: blob.size } : null;
+    }),
     checkFileExists: vi.fn(() => Promise.resolve(false)),
     deleteFile: vi.fn(() => Promise.resolve()),
     permanentlyDeleteNote: vi.fn(),
@@ -84,6 +91,7 @@ describe("Nextcloud Sync Module", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSecureStorage.clear();
+    resetNextcloudAuthForTests();
     mockServer = new MockWebDAVServer();
     wireMockServer(fetch, mockServer);
 
@@ -921,6 +929,109 @@ describe("Nextcloud Sync Module", () => {
 
       expect(result.uploaded.notes.uploaded).toBe(1);
       expect(mockServer.files.has("/NoteBerg/notebooks/nb1/notes/n-heal.json")).toBe(true);
+    });
+  });
+
+  describe("a remote folder that is gone", () => {
+    // Deleting the folder on the server (a reset, or wiping test data) leaves no
+    // tombstones. Without a tombstone nothing may be deleted on this device: all of
+    // it is uploaded again instead.
+    it("deletes nothing locally and uploads everything again when the whole folder was deleted", async () => {
+      for (const path of [...mockServer.files.keys()]) {
+        if (path.startsWith("/NoteBerg")) mockServer.files.delete(path);
+      }
+      const notebook = {
+        id: "nb-kept",
+        title: "Kept",
+        synced: true,
+        lastSyncedEtag: "etag-nb-old",
+        modified: 1000,
+      };
+      const notes = [
+        {
+          id: "n-in-nb",
+          notebookId: "nb-kept",
+          synced: true,
+          lastSyncedEtag: "etag-1",
+          modified: 1,
+        },
+        { id: "n-quick", notebookId: null, synced: true, lastSyncedEtag: "etag-2", modified: 2 },
+        {
+          id: "n-trashed",
+          notebookId: "nb-kept",
+          deleted: true,
+          synced: true,
+          lastSyncedEtag: "etag-3",
+          modified: 3,
+        },
+      ];
+
+      const result = await fullSync([notebook], notes);
+
+      expect(result.notebooksToDelete).toEqual([]);
+      expect(result.notesToDelete).toEqual([]);
+      expect(mockServer.files.has("/NoteBerg/notebooks/nb-kept/_notebook.json")).toBe(true);
+      expect(mockServer.files.has("/NoteBerg/notebooks/nb-kept/notes/n-in-nb.json")).toBe(true);
+      expect(mockServer.files.has("/NoteBerg/quickNotes/n-quick.json")).toBe(true);
+      expect(mockServer.files.has("/NoteBerg/notebooks/nb-kept/notes/n-trashed.json")).toBe(true);
+    });
+
+    it("deletes nothing locally when only the notes are gone and the tombstones do not name them", async () => {
+      mockServer.files.set("/NoteBerg/notebooks/nb1", { isCollection: true, mtime: new Date() });
+      mockServer.files.set("/NoteBerg/notebooks/nb1/notes", {
+        isCollection: true,
+        mtime: new Date(),
+      });
+      mockServer.files.set("/NoteBerg/notebooks/nb1/_tombstones.json", {
+        isCollection: false,
+        content: JSON.stringify({ notes: [{ id: "someone-else", deletedAt: 5 }] }),
+        mtime: new Date(),
+      });
+
+      const result = await fullSync(
+        [],
+        [{ id: "n-gone", notebookId: "nb1", synced: true, lastSyncedEtag: "e", modified: 1 }],
+      );
+
+      expect(result.notesToDelete).toEqual([]);
+      expect(mockServer.files.has("/NoteBerg/notebooks/nb1/notes/n-gone.json")).toBe(true);
+    });
+  });
+
+  describe("the folder check before a sync (verifyFolder)", () => {
+    it("is asked first, and when it fails nothing is listed, uploaded or deleted", async () => {
+      const provider = getProvider();
+      const changed = Object.assign(new Error("The sync folder was reset."), {
+        code: "folder_changed",
+      });
+      provider.verifyFolder = vi.fn(async () => {
+        throw changed;
+      });
+      mockServer.requests.length = 0;
+      try {
+        await expect(
+          fullSync(
+            [{ id: "nb-x", title: "X", synced: true, lastSyncedEtag: "e", modified: 1 }],
+            [{ id: "n-x", notebookId: "nb-x", synced: false, modified: 1 }],
+          ),
+        ).rejects.toBe(changed);
+        expect(provider.verifyFolder).toHaveBeenCalledTimes(1);
+        expect(mockServer.requests).toEqual([]);
+      } finally {
+        delete provider.verifyFolder;
+      }
+    });
+
+    it("lets the sync run when the folder is in order", async () => {
+      const provider = getProvider();
+      provider.verifyFolder = vi.fn(async () => {});
+      try {
+        await fullSync([], [{ id: "n-ok", notebookId: null, synced: false, modified: 1 }]);
+        expect(provider.verifyFolder).toHaveBeenCalledTimes(1);
+        expect(mockServer.files.has("/NoteBerg/quickNotes/n-ok.json")).toBe(true);
+      } finally {
+        delete provider.verifyFolder;
+      }
     });
   });
 

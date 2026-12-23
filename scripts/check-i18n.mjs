@@ -49,6 +49,16 @@ const ALLOWED_IDENTICAL = {
   // Product and protocol names.
   "settings.aiProvider.providerReplicate": "*",
   "settings.aiProvider.providerOpenAi": "*",
+  // The ISO paper size's name, written the same everywhere.
+  "canvas.pages.sizeA4": "*",
+  // Same word in French (pages of a document, a page's orientation).
+  "canvas.pages.buttonTitle": ["fr"],
+  "canvas.pages.menuPages": ["fr"],
+  "canvas.pages.dialogTitle": ["fr"],
+  "canvas.pages.pageLabel": ["fr"],
+  "canvas.pages.orientation": ["fr"],
+  "canvas.pages.portrait": ["fr"],
+  "helpOverlay.firstPages.title": ["fr"],
   // Same word in these languages.
   "common.ok": ["de", "fr", "it", "ja", "pt"],
   // "Home" is the ordinary Italian word for this too.
@@ -98,6 +108,11 @@ const ALLOWED_IDENTICAL = {
   "settings.modelPicker.caps.video": ["de", "it"],
   // "Local" is the ordinary Spanish and Portuguese word as well.
   "backup.restore.localVersion": ["es", "pt"],
+  // "Passphrase" is standard technical/security terminology in both German and
+  // Italian (distinct from Master-Passwort / password principale) and is used
+  // consistently across the surrounding settings.cloud strings.
+  "settings.cloud.passphraseLabel": ["de", "it"],
+  "settings.cloud.step.encryption": ["de", "it"],
 };
 
 const flatten = (obj, prefix = "") =>

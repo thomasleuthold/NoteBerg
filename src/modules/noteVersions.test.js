@@ -149,6 +149,28 @@ describe("NoteVersioner", () => {
     expect(note.media.map((m) => m.z)).toEqual([2, 3, 4]);
     expect(note.media.filter((m) => m.v).map((m) => m.id)).toEqual(["a"]);
   });
+
+  it("leaves PDF pages out of the stacking order, so a renumbering stamps no page", () => {
+    // A page stamped without a change of its own would carry this device's
+    // possibly older page layout over a newer one (pdf_pages_design.md §9)
+    const note = {
+      media: [
+        { id: "a", y: 0, z: 1 },
+        { id: "p1", type: "pdf-page", y: 0 },
+        { id: "p2", type: "pdf-page", y: 300 },
+        { id: "b", y: 0, z: 2 },
+      ],
+      deletedMedia: [],
+    };
+    const { versions } = setup(note);
+    note.media.push(note.media.shift()); // bring "a" to the front
+    versions.stamp(note);
+    expect(note.media.filter((m) => m.v).map((m) => m.id)).toEqual(["a"]);
+    expect(note.media.filter((m) => m.type === "pdf-page").map((m) => m.z)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
 });
 
 describe("assignStackingOrder", () => {
@@ -237,5 +259,78 @@ describe("versionedUpdates", () => {
 
   it("leaves an update without bookkeeping alone", () => {
     expect(versionedUpdates({}, { content: "x" }, clock())).toEqual({ content: "x" });
+  });
+});
+
+describe("stampBoxes (pdf_pages_design.md D11)", () => {
+  const box = (id, y, extra = "") =>
+    `<div class="text-box" data-box-id="${id}" data-x="10" data-y="${y}" data-w="300"${extra}><p>t</p></div>`;
+  const recordOf = (html, id) => {
+    const match = html.match(
+      new RegExp(`data-box-id="${id}"[^>]*data-y0="([^"]*)" data-at="([^"]*)" data-seen="([^"]*)"`),
+    );
+    return match ? { y0: Number(match[1]), at: match[2], seen: match[3] } : null;
+  };
+
+  it("gives a new box a record: set where it is, having seen the note's shifts", () => {
+    const shift = { v: createClock({ device: "dev2", wall: () => 500 }).now(), y: 0, delta: 10 };
+    const note = { content: "<p>main</p>", shifts: [shift] };
+    const { versions } = setup(note);
+    const { html, records } = versions.stampBoxes(`<p>main</p>${box("tb_1", 120)}`, note);
+    expect(records.get("tb_1")).toMatchObject({ y0: 120, seen: shift.v });
+    expect(recordOf(html, "tb_1")).toMatchObject({ y0: 120, seen: shift.v });
+  });
+
+  it("gives a moved box a new record, and leaves an unmoved one alone", () => {
+    const stored = `<p>main</p>${box("tb_1", 120)}${box("tb_2", 400)}`;
+    const note = { content: stored };
+    const { versions } = setup(note);
+    const { html, records } = versions.stampBoxes(
+      `<p>main</p>${box("tb_1", 220)}${box("tb_2", 400)}`,
+      note,
+    );
+    expect([...records.keys()]).toEqual(["tb_1"]);
+    expect(recordOf(html, "tb_1").y0).toBe(220);
+    // tb_2 was written without a record (before, or by an old client): it stays so
+    expect(recordOf(html, "tb_2")).toBeNull();
+  });
+
+  it("does not count a replay as an edit once the editor remembers it", () => {
+    const note = { content: `<p>main</p>${box("tb_1", 700)}` };
+    const { versions } = setup(note);
+    const replayed = `<p>main</p>${box("tb_1", 500)}`;
+    versions.rememberBoxes(replayed);
+    expect(versions.stampBoxes(replayed, note).records.size).toBe(0);
+  });
+
+  it("stamps a box again that was removed and brought back (create, undo, redo)", () => {
+    const note = { content: "<p>main</p>" };
+    const { versions } = setup(note);
+    const created = `<p>main</p>${box("tb_1", 120)}`;
+    expect(versions.stampBoxes(created, note).records.has("tb_1")).toBe(true);
+    // Undo: the text without it (and without any box at all)
+    versions.stampBoxes("<p>main</p>", note);
+    // Redo: the text as the undo step holds it, recorded before it was stamped
+    const { html, records } = versions.stampBoxes(created, note);
+    expect(records.has("tb_1")).toBe(true);
+    expect(recordOf(html, "tb_1")).toMatchObject({ y0: 120 });
+  });
+
+  it("stamps a box brought back while other boxes stay", () => {
+    const note = { content: `<p>main</p>${box("tb_0", 40)}` };
+    const { versions } = setup(note);
+    const created = `<p>main</p>${box("tb_0", 40)}${box("tb_1", 120)}`;
+    versions.stampBoxes(created, note);
+    versions.stampBoxes(`<p>main</p>${box("tb_0", 40)}`, note);
+    expect([...versions.stampBoxes(created, note).records.keys()]).toEqual(["tb_1"]);
+  });
+
+  it("returns a note without boxes unchanged", () => {
+    const note = { content: "<p>plain</p>" };
+    const { versions } = setup(note);
+    expect(versions.stampBoxes("<p>plain, more</p>", note)).toEqual({
+      html: "<p>plain, more</p>",
+      records: new Map(),
+    });
   });
 });

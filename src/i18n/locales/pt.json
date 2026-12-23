@@ -55,6 +55,7 @@
       "placeholder": "Buscar notas...",
       "button": "Buscar",
       "searching": "Buscando...",
+      "readingPdf": "Lendo PDF {{pdf}} de {{pdfs}}, página {{page}} de {{pages}}",
       "noResults": "Nenhuma nota encontrada para sua busca.",
       "clearTitle": "Limpar busca",
       "foundInText": "Encontrado no texto",
@@ -126,7 +127,9 @@
       "about": "Sobre",
       "aiProvider": "Acesso de IA",
       "backup": "Cópia de segurança",
-      "tasks": "Tarefas"
+      "tasks": "Tarefas",
+      "syncProvider": "Serviço de sincronização",
+      "cloud": "Sincronização {{service}}"
     },
     "appearance": {
       "theme": "Tema",
@@ -159,7 +162,7 @@
     },
     "security": {
       "encryptLocal": "Criptografar dados locais",
-      "encryptLocalDesc": "Criptografar notas armazenadas localmente neste dispositivo"
+      "encryptLocalDesc": "Criptografa o conteúdo das suas notas neste dispositivo, incluindo PDFs, imagens e gravações. Os títulos não são criptografados."
     },
     "sharing": {
       "descApp": "Compartilhe cadernos com outros usuários do Nextcloud e trabalhem neles juntos. Ao desativar, os cadernos compartilhados com você ficam ocultos neste navegador; nada é excluído.",
@@ -328,7 +331,7 @@
       "searchAllPlaceholder": "Pesquisar todos os modelos…"
     },
     "mcp": {
-      "windowsOnly": "O servidor MCP só está disponível no aplicativo Windows.",
+      "desktopOnly": "O servidor MCP só está disponível no aplicativo de desktop.",
       "enableLabel": "Ativar servidor MCP",
       "enableDesc": "Permite que assistentes de IA (ex.: Claude Desktop) leiam seus cadernos e notas por meio de uma conexão local protegida por token. Desativado por padrão.",
       "statusLabel": "Estado",
@@ -402,7 +405,7 @@
       "resetPasswordDesc": "Apaga a senha mestra e as chaves de criptografia. Você precisará definir uma nova senha.",
       "resetPasswordBtn": "Redefinir senha mestra",
       "resetPasswordConfirmTitle": "Redefinir senha mestra",
-      "resetPasswordConfirmMsg": "⚠️ Isso apagará sua senha mestra e as chaves de criptografia.<br><br>Após a redefinição, você precisará definir uma nova senha mestra para usar a criptografia.<br><br><strong>Nota:</strong> as notas criptografadas permanecerão criptografadas e não poderão ser descriptografadas sem a senha original.",
+      "resetPasswordConfirmMsg": "⚠️ Isso apagará sua senha mestra e as chaves de criptografia.<br><br>Após a redefinição, você precisará definir uma nova senha mestra para usar a criptografia.<br><br><strong>Nota:</strong> suas notas e arquivos são descriptografados primeiro. Se o aplicativo não conseguir ler a senha atual do seu sistema, eles não poderão ser recuperados.",
       "resetPasswordConfirmBtn": "Redefinir senha",
       "resetPasswordSuccessTitle": "Senha mestra redefinida",
       "resetPasswordSuccessMsg": "✓ A senha mestra foi apagada. Agora você pode definir uma nova senha ativando a criptografia.",
@@ -436,8 +439,8 @@
     },
     "encryption": {
       "enabledLocalTitle": "Criptografia ativada",
-      "enabledLocalMsg": "✓ Senha mestra criada e criptografia de dados locais ativada. Novas notas serão criptografadas.",
-      "disabledLocalMsg": "Criptografia de dados locais desativada. Notas já criptografadas permanecem criptografadas.",
+      "enabledLocalMsg": "✓ Criptografia de dados locais ativada. As notas e os arquivos existentes estão sendo criptografados em segundo plano.",
+      "disabledLocalMsg": "Criptografia de dados locais desativada. As notas e os arquivos criptografados estão sendo descriptografados em segundo plano.",
       "updatedTitle": "Configuração de criptografia atualizada"
     },
     "help": {
@@ -451,6 +454,10 @@
       "intro": "Configure uma vez e todas as funções de IA poderão usá-lo.",
       "providerLabel": "Fornecedor",
       "providerDesc": "Que serviço de IA este dispositivo pode contactar",
+      "allowHttpLabel": "Permitir HTTP simples",
+      "allowHttpDesc": "Permitir endpoints acessíveis via http simples, como um servidor de modelos na rede local. A ligação não é cifrada. Desativado por predefinição.",
+      "allowHttpOffStoredEndpoint": "O endpoint salvo usa http sem criptografia para um host remoto e será recusado até que você mude para https ou reative esta opção.",
+      "allowHttpSaveFailed": "Não foi possível salvar esta configuração. Tente novamente.",
       "providerNone": "Não configurado",
       "providerOpenAi": "Compatível com OpenAI (LM Studio, Ollama, APIs na nuvem)",
       "providerReplicate": "Replicate",
@@ -484,6 +491,83 @@
       "enablePrioritiesDesc": "Permite definir níveis de prioridade nos marcadores de tarefas",
       "defaultSort": "Ordenação padrão de tarefas",
       "defaultSortDesc": "Ordem inicial na aba de visão geral de Marcadores"
+    },
+    "syncProvider": {
+      "label": "Sincronizar com",
+      "desc": "Escolha o serviço que sincroniza as suas notas. Só um é usado de cada vez.",
+      "switchTitle": "Mudar o serviço de sincronização?",
+      "switchMsg": "A partir de agora as suas notas serão sincronizadas com {{name}}. A primeira sincronização envia tudo. Os seus dados no serviço anterior ficam onde estão.",
+      "switchBtn": "Mudar",
+      "switchFailed": "Não foi possível mudar o serviço de sincronização",
+      "cloudLimits": "A partilha de cadernos e a sincronização em direto da nota aberta só estão disponíveis com o Nextcloud."
+    },
+    "cloud": {
+      "connectLabel": "Ligar ao {{service}}",
+      "connectDesc": "Inicie sessão com a sua conta {{company}}. O NoteBerg só acede à sua própria pasta no {{service}}.",
+      "signIn": "Iniciar sessão com a {{company}}",
+      "signInAgain": "Iniciar sessão novamente",
+      "reauthLabel": "Inicie sessão novamente",
+      "reauthDesc": "A sua sessão expirou ou foi retirada. Inicie sessão novamente para continuar a sincronizar.",
+      "cancel": "Cancelar",
+      "waitingForBrowser": "A aguardar que inicie sessão no navegador…",
+      "signInCancelled": "Início de sessão cancelado",
+      "connected": "Ligado ao {{service}}",
+      "setupLabel": "Proteja as suas notas com uma frase-passe",
+      "setupDesc": "As suas notas são cifradas neste dispositivo antes de irem para o {{service}}. Escolha uma frase-passe; vai introduzi-la uma vez em cada dispositivo.",
+      "noRecovery": "Uma frase-passe esquecida não pode ser recuperada, e sem ela as notas sincronizadas não podem ser lidas.",
+      "passphraseLabel": "Frase-passe",
+      "passphraseConfirmLabel": "Repita a frase-passe",
+      "setupBtn": "Definir frase-passe",
+      "passphraseTooShort": "A frase-passe precisa de pelo menos {{min}} caracteres.",
+      "passphraseMismatch": "As duas entradas são diferentes.",
+      "joinLabel": "Introduza a sua frase-passe",
+      "joinDesc": "As notas desta pasta do {{service}} estão cifradas. Introduza a frase-passe que escolheu no primeiro dispositivo.",
+      "joinBtn": "Desbloquear",
+      "wrongPassphrase": "Essa não é a frase-passe correta.",
+      "blockedLabel": "Não é possível usar esta pasta",
+      "blockedDesc": "A pasta NoteBerg no seu {{service}} já contém dados que o NoteBerg não cifrou. Elimine essa pasta no {{service}}, ou termine sessão e use outra conta.",
+      "unknownLabel": "Não foi possível contactar o {{service}}",
+      "unknownDesc": "O NoteBerg não conseguiu verificar a pasta. Verifique a ligação e tente novamente.",
+      "retry": "Tentar novamente",
+      "encryptedNote": "As suas notas são cifradas antes de saírem deste dispositivo.",
+      "syncNow": "Sincronizar agora",
+      "syncing": "A sincronizar…",
+      "syncComplete": "Concluído: {{uploaded}} enviadas, {{downloaded}} recebidas, {{conflicts}} conflitos",
+      "syncSkipped": "Sincronização ignorada",
+      "syncFailed": "Falha na sincronização: {{message}}",
+      "testBtn": "Testar ligação",
+      "testing": "A testar…",
+      "testOk": "Ligado como {{email}}",
+      "step": {
+        "signin": "Início de sessão",
+        "reach": "Ligação ao {{service}}",
+        "folder": "Pasta da app",
+        "encryption": "Frase-passe"
+      },
+      "signOut": "Terminar sessão",
+      "signOutConfirm": "Terminar a sessão do {{service}} neste dispositivo? As notas ficam neste dispositivo e no {{service}}. Se estiverem encriptadas, precisará da frase-passe para voltar a ligar.",
+      "chooseLabel": "Encriptar as notas no {{service}}?",
+      "chooseDesc": "Escolha como as suas notas são guardadas no {{service}}. Decide uma só vez, para todos os dispositivos.",
+      "optEncrypt": "Encriptar as minhas notas (recomendado)",
+      "optEncryptDesc": "As notas são encriptadas neste dispositivo antes de serem enviadas, por isso a {{company}} não as consegue ler. Introduz a frase-passe uma vez em cada dispositivo; uma frase-passe esquecida não pode ser recuperada.",
+      "optPlain": "Não encriptar",
+      "optPlainDesc": "As notas são guardadas no {{service}} tal como estão. Não há frase-passe para memorizar e os ficheiros podem ser lidos no {{service}}.",
+      "plainWarning": "A {{company}} pode ler tudo o que sincronizar, de todos os dispositivos. Mais tarde só se pode mudar eliminando a pasta NoteBerg no {{service}} e sincronizando de novo.",
+      "setupPlainBtn": "Sincronizar sem encriptação",
+      "joinPlainLabel": "Esta pasta não está encriptada",
+      "joinPlainDesc": "A pasta NoteBerg no seu {{service}} foi configurada sem encriptação no primeiro dispositivo. Este dispositivo segue essa escolha e guarda as notas no {{service}} tal como estão.",
+      "joinPlainBtn": "Continuar sem encriptação",
+      "plainNote": "As suas notas são guardadas no {{service}} sem encriptação.",
+      "scopeMissing": "O acesso ao {{service}} não foi concedido. Inicie sessão novamente e assinale a permissão que permite ao NoteBerg usar o seu próprio armazenamento.",
+      "notConfigured": "Esta versão do NoteBerg não consegue iniciar sessão no {{service}}: falta uma definição necessária à compilação."
+    },
+    "onedrive": {
+      "advanced": "Avançado: usar o seu próprio registo de aplicação",
+      "advancedDesc": "Para organizações que precisam do seu próprio registo de aplicação Microsoft. Deixe vazio para usar o do NoteBerg. Todos os dispositivos têm de usar o mesmo.",
+      "clientIdLabel": "ID da aplicação (cliente)",
+      "authorityLabel": "Inquilino (ID ou domínio)",
+      "saveConfig": "Guardar",
+      "configSaved": "Guardado. Aplica-se no próximo início de sessão."
     }
   },
   "modals": {
@@ -561,8 +645,8 @@
       "titleMigration": "🔒 Proteja seus dados",
       "titleNew": "🔒 Criar senha mestra",
       "migrationHeading": "Estamos melhorando sua segurança!",
-      "migrationDesc": "Para proteger seus dados com criptografia, crie uma senha mestra. Seus dados existentes serão criptografados automaticamente.",
-      "description": "Sua senha mestra criptografa todos os seus dados. Escolha uma senha forte que você vai lembrar.",
+      "migrationDesc": "Para criptografar o conteúdo das suas notas, crie uma senha mestra. As notas e os arquivos existentes serão criptografados automaticamente. Os títulos não são criptografados.",
+      "description": "Sua senha mestra criptografa o conteúdo das suas notas, incluindo PDFs, imagens e gravações. Os títulos não são criptografados. Escolha uma senha forte que você vai lembrar.",
       "passwordLabel": "Senha mestra",
       "passwordPlaceholder": "Digite a senha mestra",
       "confirmLabel": "Confirmar senha",
@@ -721,6 +805,7 @@
     "media": {
       "select": "Selecionar",
       "crop": "Recortar",
+      "fitToPage": "Ajustar à página",
       "sendToFront": "Trazer para frente",
       "sendToBack": "Enviar para trás",
       "delete": "Excluir"
@@ -742,8 +827,6 @@
     },
     "pdf": {
       "delete": "Excluir PDF",
-      "deleteConfirmTitle": "Excluir PDF",
-      "deleteConfirmMsg": "Tem certeza de que deseja remover o documento PDF? Isso removerá todas as páginas.",
       "exportError": "Falha ao exportar o PDF",
       "importError": "Falha ao importar o PDF",
       "exportProgressTitle": "Exportando PDF",
@@ -799,6 +882,50 @@
       "resize": "Arraste para alterar a largura",
       "toolbarHint": "Toque num texto, ou na página para começar um",
       "options": "Opções da caixa de texto"
+    },
+    "pages": {
+      "buttonTitle": "Páginas",
+      "menuDeletePage": "Eliminar esta página",
+      "menuInsertBlank": "Inserir página em branco depois desta",
+      "menuAddFromPdf": "Adicionar páginas de PDF depois desta",
+      "menuPages": "Páginas...",
+      "dialogTitle": "Páginas",
+      "deleteSelected": "Eliminar",
+      "addFromPdf": "De PDF...",
+      "addBlank": "Página em branco...",
+      "targetLabel": "Inserir",
+      "targetStart": "No início",
+      "targetEnd": "No fim",
+      "targetAfter": "Depois da página {{n}}",
+      "selectionCount_one": "{{count}} selecionada",
+      "selectionCount_other": "{{count}} selecionadas",
+      "pageLabel": "Página {{n}}",
+      "blankLabel": "Em branco",
+      "blankTitle": "Inserir página em branco",
+      "size": "Tamanho",
+      "sizeA4": "A4",
+      "sizeLetter": "Carta",
+      "orientation": "Orientação",
+      "portrait": "Retrato",
+      "landscape": "Paisagem",
+      "insert": "Inserir",
+      "selectTitle": "Adicionar páginas de PDF",
+      "selectAll": "Todas",
+      "selectNone": "Nenhuma",
+      "add": "Adicionar",
+      "resultRemoved_one": "{{count}} página removida",
+      "resultRemoved_other": "{{count}} páginas removidas",
+      "resultBlanked_one": "{{count}} página mantida como página em branco porque tem conteúdo",
+      "resultBlanked_other": "{{count}} páginas mantidas como páginas em branco porque têm conteúdo",
+      "resultKept_one": "{{count}} página em branco mantida porque tem conteúdo",
+      "resultKept_other": "{{count}} páginas em branco mantidas porque têm conteúdo",
+      "refusedTitle": "Páginas não alteradas",
+      "refusedRecognition": "Não é possível alterar páginas enquanto o reconhecimento por IA trabalha nesta nota.",
+      "undoHasContent": "A página adicionada já tem conteúdo e não pode ser removida. Apague primeiro o que está nela.",
+      "closedByChange": "As páginas foram alteradas noutro dispositivo. Abra Páginas novamente para as ver.",
+      "helpDeleted": "As páginas eliminadas ficam dentro do ficheiro PDF guardado. Uma página com conteúdo passa a página em branco; elimine-a de novo quando estiver vazia.",
+      "formatLabel": "Formato da página",
+      "formatHelp": "Usado para quebras de página, exportação e reconhecimento enquanto a nota não tem PDF. A tinta não se move."
     }
   },
   "recycleBin": {
@@ -859,7 +986,7 @@
     "progress": "{{current}} / {{total}}",
     "welcome": {
       "title": "Bem-vindo",
-      "body": "As suas alterações são guardadas automaticamente enquanto trabalha — não há botão de guardar. Ao fechar uma nota, também é sincronizada com o Nextcloud se tiver a sincronização configurada."
+      "body": "As suas alterações são guardadas automaticamente enquanto trabalha — não há botão de guardar. Ao fechar uma nota, também é sincronizada se tiver a sincronização configurada."
     },
     "pan": {
       "title": "Deslocar",
@@ -900,6 +1027,10 @@
     "firstTextBox": {
       "title": "Caixas de texto",
       "body": "Um toque na página começa ali uma caixa de texto. Arraste a barra acima para movê-la e a borda direita para alterar a largura. Um toque logo abaixo de um texto continua-o."
+    },
+    "firstPages": {
+      "title": "Páginas",
+      "body": "Este botão pertence à página PDF que está a ver. Elimine a página, insira depois dela uma página em branco ou páginas de outro PDF, ou abra Páginas para as ver todas. Ao eliminar uma página com conteúdo, esta passa a página em branco em vez de ser completamente removida, e cada alteração pode ser anulada. Se sincronizar entre dispositivos, atualize todos para a versão 0.5.45 ou posterior para que os PDFs editados sejam apresentados e exportados corretamente."
     }
   },
   "backup": {
@@ -1149,5 +1280,26 @@
     "deletedByOwner": {
       "notice": "O proprietário eliminou esta nota. O que escreveu fica guardado com ela na reciclagem do proprietário."
     }
+  },
+  "syncProgress": {
+    "listing": "A verificar o que está no servidor…",
+    "downloading": "A transferir {{done}} de {{total}} · {{percent}}% no total",
+    "checking": "A verificar notas {{done}} de {{total}} · {{percent}}% no total",
+    "comparing": "A comparar com o servidor {{done}} de {{total}} · {{percent}}% no total",
+    "uploading": "A enviar {{done}} de {{total}} · {{percent}}% no total",
+    "saving": "A guardar {{done}} de {{total}} · {{percent}}% no total"
+  },
+  "storageWarning": {
+    "writeFailedFull": "As últimas alterações não puderam ser salvas: o armazenamento deste dispositivo está cheio. Libere espaço. Esta mensagem permanece até que salvar volte a funcionar.",
+    "writeFailedError": "As últimas alterações não puderam ser salvas devido a um erro de armazenamento. Esta mensagem permanece até que salvar volte a funcionar.",
+    "lowSpace": "O armazenamento deste dispositivo está quase cheio. Libere espaço para que as alterações ainda possam ser salvas.",
+    "dismiss": "Fechar"
+  },
+  "rating": {
+    "title": "O NoteBerg é útil para você?",
+    "message": "O NoteBerg é gratuito e de código aberto, sem anúncios. Uma avaliação no Google Play ajuda outras pessoas a encontrar o app. Seria ótimo se você pudesse reservar um momento para avaliá-lo.",
+    "rateNow": "Avaliar agora",
+    "later": "Lembrar mais tarde",
+    "never": "Não perguntar novamente"
   }
 }

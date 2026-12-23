@@ -1,6 +1,54 @@
 # Changelog
 
-## [Unreleased] - 0.5.44
+## [Unreleased] - 0.5.45
+
+### Added
+- **All platforms**: edit the pages of a note's PDF. The page button now stays with the page you are looking at: delete that page, insert a blank page or pages from another PDF after it, or open Pages to see every page, delete or add several at once, and go to a page with a double click
+- **All platforms**: add pages from another PDF to a note that already has one, choosing which pages and where they go (at the start, at the end, or after a page). Each file is kept as it is, so text, drawings and links of the original pages stay in an exported PDF
+- **All platforms**: blank pages in A4 or Letter, portrait or landscape, between the pages of a PDF
+- **All platforms**: notes without a PDF can use Letter instead of A4, and landscape, for page breaks, export and recognition (the note's Edit dialog in the overview)
+- **Linux**: NoteBerg for Linux, as .deb, .rpm and AppImage from GitHub Releases. It has what the Windows app has, including sync, backup and restore, local encryption and the MCP server (AI integration), except the bundled offline handwriting recognition, which stays Windows-only; AI recognition works. Credentials are kept in the system keyring (Secret Service: GNOME Keyring, KWallet). Voice recordings are stored as WAV, about 320 MB per hour; without a microphone, the app says so
+- **Windows, Linux, Android**: sync with OneDrive as an alternative to Nextcloud. Settings → Sync Service chooses the service and shows its settings below it; sign in with your Microsoft account (personal accounts; an organisation can use its own app registration under "Advanced"). NoteBerg only uses its own folder in your OneDrive (Apps/NoteBerg), and on your first device you choose whether to encrypt it: with encryption (recommended) everything is encrypted on your device with a passphrase before it is uploaded, you enter that passphrase once on each other device, and a forgotten passphrase cannot be recovered; without it your notes are stored in OneDrive as they are, and Microsoft can read them. Nothing is preselected, and the choice applies to all devices and cannot be changed later without deleting the NoteBerg folder in OneDrive. Notebook sharing and live sync of the open note stay Nextcloud-only. Changing the service uploads all your notes to the new one; what is on the previous service stays there
+- **Windows, Linux, Android**: sync with Google Drive, as a third choice in Settings → Sync Service. Sign in with your Google account; NoteBerg can only use its own app data folder in your Drive, which Google keeps hidden from Drive's file list (to delete it: Google Drive on the web → Settings → Manage apps → NoteBerg → Delete hidden app data). As with OneDrive, your first device chooses whether to encrypt the folder with a passphrase (recommended) or store notes as they are, so that Google can read them; the choice applies to all devices. Notebook sharing and live sync of the open note stay Nextcloud-only
+- **All platforms**: "Fit to Page" in an image's menu scales and positions the image to fill the page it sits on (undoable)
+- **All platforms**: the search in the note overview also finds note titles
+- **Android**: once in a long while the app asks for a rating on Google Play, explaining that it helps other people find NoteBerg: only after at least five days of use on this device, with ten notes or more and the first use or the oldest note two weeks ago, right after closing a note, and never during a sync or after a failed one. "Remind me later" asks again after 30 days, "Never ask again" and "Rate now" end it, and it asks three times at most. Counted on the device only. Not shown for the APK from GitHub Releases, which cannot be rated on Google Play; there the "Rate this app" button in Settings → About is gone too
+- **Windows, Linux, Android**: when changes cannot be saved because the device's storage is full (or a storage error occurs), a warning appears under the toolbar and stays until saving works again. Before, the note looked saved. When space is already low at startup, a dismissable warning says so
+- **Windows, Linux, Android**: a running sync shows how far it is. The footer indicator fills as notes are downloaded, uploaded and saved, and the sync settings show "Downloading 12 of 340 · 3% overall" instead of a bare "Syncing". While the server is still being checked, the bar keeps sliding
+- **Windows, Linux, Android**: Settings → AI access has an "Allow plain HTTP endpoints" switch, for a model server reached over plain http (for example one on your local network). It is off by default, because plain http sends your handwriting — and any API key — unencrypted. On the Nextcloud app the administrator's endpoint allowlist decides instead, so there is no per-user switch
+
+### Security
+- **Windows, Linux, Android**: "Encrypt Local Data" now also encrypts PDFs, images and audio recordings, notebook descriptions, the text of unfinished AI recognition, and in the MCP access log what an AI assistant asked for (for example the words it searched). Until now these were stored unencrypted on the device, even with the setting on. Files already stored are encrypted in the background when the app starts after the update. Titles, notebook names, tags, dates and the names of recordings and attached files stay unencrypted
+- **Windows, Linux, Android**: switching "Encrypt Local Data" on also encrypts the notes you already have, not only those saved afterwards. Switching it off decrypts everything, and resetting the master password decrypts everything first
+- The privacy policy said that notes are encrypted before they are uploaded to Nextcloud. They are not; the policy now says so, and covers OneDrive and Google Drive
+
+### Changed
+- **All platforms**: deleting a page never deletes what you wrote. A page with anything on it (ink, an image, a text box, the note's text) becomes a blank page of the same size, and the pages below do not move; an empty page is removed. "Delete PDF" works the same way, asks no question and can be undone
+- **All platforms**: every page change can be undone, and moves the ink, images, text boxes and recognized words on the pages with them, also when another device draws on the note at the same time. On a note that syncs, a page change syncs the note first when the server can be reached, and works offline as well: page changes made offline on two devices merge with the pages and their content in place
+- **All platforms**: text boxes moved or created on another device while pages change there end up on their page
+- **All platforms**: Export PDF takes each page from its own file, only the pages the note shows, in the note's order; links between those pages keep working, and links to pages left out are removed
+- **Windows, Linux, Android**: searching is much faster with PDFs. The text of a PDF is read once, in the background, and no longer on every search
+- **All platforms**: search results appear as they are found, instead of all at the end, with the progress shown above them
+- **MCP server**: `search_notes` also finds titles, and returns `{ complete, results }` instead of a list. It answers within 8 seconds; with `complete: false`, large PDFs were still being read and asking again finds more
+- **All platforms**: camera captures are inserted directly after cropping without a redundant re-compression step, keeping sharper photos, and the image cropper opens without waiting for automatic corner detection
+- **Nextcloud app**: saving a change to images or PDF pages uploads only files the server does not have yet. Before, every save sent the note's PDF again
+
+### Fixed
+- **All platforms**: a pen stroke or tap right after confirming a dialog (such as creating a note) was lost on the dialog fading out
+- **All platforms**: typing quickly into the second field of a password dialog (master password, backup password) could put the text into the first field; dialogs no longer move the focus once you are typing in them
+- **All platforms**: closing a note with a PDF right after opening it could cause an error in the background
+- **All platforms**: undoing "Delete PDF" brought the pages back without their PDF, so they stayed empty
+- **Nextcloud app**: undoing the deletion of an image left it empty, because its file had already been removed from the server
+- **All platforms**: search and the overview no longer keep every PDF they opened in memory for the rest of the session; at most a few recently used PDFs stay open
+- **Nextcloud app**: an endpoint the administrator's allowlist permits over plain http (for example a local model server at http://model.lan:8080/v1) was still refused by the app's own client-side check before the request reached the server. The client now defers to the allowlist there, as it always did on the server side
+
+### Known limitations
+- **All platforms**: deleted pages stay inside the stored PDF file, and so inside backups and shared copies
+- **All platforms**: pages cannot be reordered; delete a page and add it again where you want it
+- **All platforms**: older app versions show added pages but export them wrongly and show blank pages as empty areas. Update every device before changing pages
+
+
+## [0.5.44] - 2026-11-16
 
 ### Added
 - **All platforms**: text boxes. In text mode, tap anywhere on the page (with a finger, pen or mouse) to start typing there. Drag the bar above a box to move it and its right edge to change the width; boxes line up with the page's lines or grid. A tap just below a text continues it; a tap beside it while you are typing closes the box (and the keyboard). Boxes work on PDF pages too, so forms and documents can be filled in. Insert space moves the boxes below the line along with the ink

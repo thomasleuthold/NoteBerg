@@ -838,6 +838,28 @@ describe("capture pipeline reporting", () => {
     expect(data).not.toHaveProperty("fallbackReason");
   });
 
+  it("ignores a second start while the first is still opening the microphone", async () => {
+    const RecordingManager = await loadManager();
+    const rm = new RecordingManager();
+
+    await Promise.all([rm.startRecording(), rm.startRecording()]);
+
+    const starts = invokeMock.mock.calls.filter(([cmd]) => cmd === "native_audio_start");
+    expect(starts).toHaveLength(1);
+    expect(rm.isRecording()).toBe(true);
+  });
+
+  it("can start again after a failed start", async () => {
+    const RecordingManager = await loadManager();
+    invokeMock.mockRejectedValueOnce("No audio input device found (timed out)");
+    const rm = new RecordingManager();
+
+    await expect(rm.startRecording()).rejects.toMatchObject({ name: "NotFoundError" });
+    await rm.startRecording();
+
+    expect(rm.isRecording()).toBe(true);
+  });
+
   // The command returned nothing before this reporting existed, and an older
   // native binary paired with a newer frontend must not break recording.
   it("starts normally when the native side reports no pipeline", async () => {

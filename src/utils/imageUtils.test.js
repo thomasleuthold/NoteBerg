@@ -24,11 +24,13 @@ vi.mock("perspective-transform", async (importOriginal) => {
 vi.mock("../i18n/index.js", () => ({ t: (key) => key }));
 
 let mockCropperOptions = null;
+let mockCropperSource = null;
 let mockCropperResolve = null;
 
 vi.mock("../components/NoteCanvas/ImageCropper.js", () => ({
   ImageCropper: class MockImageCropper {
-    show(_img, options) {
+    show(img, options) {
+      mockCropperSource = img;
       mockCropperOptions = options;
       return new Promise((resolve) => {
         mockCropperResolve = resolve;
@@ -41,11 +43,14 @@ import {
   attachCaptureHandler,
   captureFromCamera,
   compressImage,
+  encodeCanvasToBlob,
   fileToDataUrl,
   formatFileSize,
   getCameraUnavailableReason,
   hasTransparency,
   isCameraAvailable,
+  MAX_IMAGE_DIMENSION,
+  mapFallbackCorners,
   normalizeDocumentLighting,
   optimizeImageForDisplay,
   processImageFile,
@@ -295,26 +300,42 @@ describe("attachCaptureHandler", () => {
   };
 
   /**
-   * jsdom has no canvas encoder and never loads images, so stand in for the
-   * frame-capture pipeline: getContext/drawImage, toBlob (the encoded frame),
-   * object URLs, and an Image whose load/error fires like a real decode.
+   * jsdom has no canvas rasterizer and never loads images, so stand in for
+   * getContext/drawImage, object URLs, and Image decoding used by ImageCapture
+   * and canvas fallback paths.
    */
-  function stubFrameCapture({ encodeFails = false, loadFails = false } = {}) {
+  function stubFrameCapture({
+    ctxReturnsNull = false,
+    drawThrows = false,
+    loadFails = false,
+    imageWidth = 1920,
+    imageHeight = 1080,
+  } = {}) {
     const originalGetContext = HTMLCanvasElement.prototype.getContext;
     const originalToBlob = HTMLCanvasElement.prototype.toBlob;
-    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({ drawImage: vi.fn() }));
-    HTMLCanvasElement.prototype.toBlob = vi.fn((callback) =>
-      callback(encodeFails ? null : new Blob(["frame"], { type: "image/jpeg" })),
+    const drawImage = drawThrows
+      ? vi.fn(() => {
+          throw new Error("draw failed");
+        })
+      : vi.fn();
+    HTMLCanvasElement.prototype.getContext = vi.fn(() =>
+      ctxReturnsNull ? null : { drawImage, imageSmoothingQuality: null },
     );
+    const toBlobSpy = vi.fn((callback) => callback(new Blob(["frame"], { type: "image/jpeg" })));
+    HTMLCanvasElement.prototype.toBlob = toBlobSpy;
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
     const createObjectURL = vi.fn(() => "blob:frame");
     const revokeObjectURL = vi.fn();
-    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL });
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
 
     class FakeImage extends EventTarget {
       set src(value) {
         this._src = value;
-        this.naturalWidth = loadFails ? 0 : 1920;
-        this.naturalHeight = loadFails ? 0 : 1080;
+        this.naturalWidth = loadFails ? 0 : imageWidth;
+        this.naturalHeight = loadFails ? 0 : imageHeight;
         queueMicrotask(() => this.dispatchEvent(new Event(loadFails ? "error" : "load")));
       }
       get src() {
@@ -324,10 +345,13 @@ describe("attachCaptureHandler", () => {
     vi.stubGlobal("Image", FakeImage);
 
     return {
+      toBlobSpy,
       revokeObjectURL,
       restore: () => {
         HTMLCanvasElement.prototype.getContext = originalGetContext;
         HTMLCanvasElement.prototype.toBlob = originalToBlob;
+        URL.createObjectURL = originalCreateObjectURL;
+        URL.revokeObjectURL = originalRevokeObjectURL;
       },
     };
   }
@@ -335,6 +359,7 @@ describe("attachCaptureHandler", () => {
   let frame;
   beforeEach(() => {
     mockCropperOptions = null;
+    mockCropperSource = null;
     mockCropperResolve = null;
     frame = stubFrameCapture();
   });
@@ -344,7 +369,7 @@ describe("attachCaptureHandler", () => {
     vi.unstubAllGlobals();
   });
 
-  it("captures the frame, passes it to ImageCropper, and hands back a JPEG file when crop is applied", async () => {
+  it("captures the frame, passes a canvas directly to ImageCropper without toBlob, and hands back a JPEG file", async () => {
     const { modal, video, captureBtn } = buildModal();
     const onCapture = vi.fn();
 
@@ -352,6 +377,9 @@ describe("attachCaptureHandler", () => {
     captureBtn.click();
 
     await waitFor(() => expect(mockCropperResolve).toBeTruthy());
+    expect(mockCropperSource).toBeInstanceOf(HTMLCanvasElement);
+    expect(frame.toBlobSpy).not.toHaveBeenCalled();
+
     mockCropperResolve(new Blob(["cropped-data"], { type: "image/jpeg" }));
 
     await waitFor(() => expect(onCapture).toHaveBeenCalledTimes(1));
@@ -361,7 +389,7 @@ describe("attachCaptureHandler", () => {
     expect(file.name).toMatch(/^camera-/);
   });
 
-  it("shows the spinner and disables the button while capture is preparing", () => {
+  it("shows the spinner and disables the button while capture is preparing", async () => {
     const { modal, video, captureBtn, loading, controls } = buildModal();
 
     attachCaptureHandler(modal, video, captureBtn, vi.fn());
@@ -371,6 +399,11 @@ describe("attachCaptureHandler", () => {
     expect(captureBtn.disabled).toBe(true);
     expect(loading.style.display).toBe("flex");
     expect(controls.style.pointerEvents).toBe("none");
+
+    // Settle the in-flight cropper so its async handler does not leak into the next test.
+    await waitFor(() => expect(mockCropperResolve).toBeTruthy());
+    mockCropperResolve(null);
+    await waitFor(() => expect(captureBtn.disabled).toBe(false));
   });
 
   it("ignores repeat clicks while a capture is still in flight", async () => {
@@ -463,7 +496,39 @@ describe("attachCaptureHandler", () => {
 
     await waitFor(() => expect(mockCropperResolve).toBeTruthy());
     expect(mockCropperOptions.initialMode).toBe("simple");
+    expect(mockCropperOptions.autoDetectCorners).toBe(false);
     expect(mockCropperOptions.fallbackCorners).toBeNull();
+  });
+
+  it("pauses live detection immediately on click and re-enables it on document retake", async () => {
+    const { modal, video, captureBtn } = buildModal();
+    modal.dataset.cameraMode = "document";
+    const setEnabled = vi.fn((enabled) => {
+      if (!enabled) modal._detectedCorners = null;
+    });
+    modal._detectionController = { setEnabled };
+    modal._detectedCorners = {
+      tl: { x: 10, y: 10 },
+      tr: { x: 90, y: 10 },
+      br: { x: 90, y: 90 },
+      bl: { x: 10, y: 90 },
+    };
+
+    attachCaptureHandler(modal, video, captureBtn, vi.fn());
+    captureBtn.click();
+
+    expect(setEnabled).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(mockCropperResolve).toBeTruthy());
+    expect(mockCropperOptions.autoDetectCorners).toBe(true);
+    expect(mockCropperOptions.fallbackCorners).toEqual({
+      tl: { x: 10, y: 10 },
+      tr: { x: 90, y: 10 },
+      br: { x: 90, y: 90 },
+      bl: { x: 10, y: 90 },
+    });
+
+    mockCropperResolve(null);
+    await waitFor(() => expect(setEnabled).toHaveBeenCalledWith(true));
   });
 
   it("names the file after the cropped blob's actual type", async () => {
@@ -482,22 +547,102 @@ describe("attachCaptureHandler", () => {
     expect(file.name).toMatch(/\.png$/);
   });
 
-  it("releases the frame's object URL once the cropper closes", async () => {
-    const { modal, video, captureBtn } = buildModal();
+  it("uses ImageCapture.takePhoto when available and revokes its object URL once cropper closes", async () => {
+    frame.restore();
+    frame = stubFrameCapture({ imageWidth: 3840, imageHeight: 2160 });
+
+    const takePhoto = vi.fn().mockResolvedValue(new Blob(["still-photo"], { type: "image/jpeg" }));
+    vi.stubGlobal(
+      "ImageCapture",
+      class {
+        takePhoto() {
+          return takePhoto();
+        }
+      },
+    );
+
+    const { modal, video, captureBtn } = buildModal({ videoWidth: 1920, videoHeight: 1080 });
+    modal.dataset.cameraMode = "document";
+    modal._detectedCorners = {
+      tl: { x: 10, y: 20 },
+      tr: { x: 100, y: 20 },
+      br: { x: 100, y: 200 },
+      bl: { x: 10, y: 200 },
+    };
+    video.srcObject = { getVideoTracks: () => [{ readyState: "live" }] };
 
     attachCaptureHandler(modal, video, captureBtn, vi.fn());
     captureBtn.click();
 
     await waitFor(() => expect(mockCropperResolve).toBeTruthy());
+    expect(takePhoto).toHaveBeenCalledTimes(1);
+    expect(mockCropperSource).toBeInstanceOf(Image);
+    expect(mockCropperOptions.fallbackCorners).toEqual({
+      tl: { x: 20, y: 40 },
+      tr: { x: 200, y: 40 },
+      br: { x: 200, y: 400 },
+      bl: { x: 20, y: 400 },
+    });
     expect(frame.revokeObjectURL).not.toHaveBeenCalled();
-    mockCropperResolve(null);
 
+    mockCropperResolve(null);
     await waitFor(() => expect(frame.revokeObjectURL).toHaveBeenCalledWith("blob:frame"));
   });
 
+  it("drops fallbackCorners when ImageCapture.takePhoto aspect ratio differs from the video preview", async () => {
+    frame.restore();
+    frame = stubFrameCapture({ imageWidth: 4000, imageHeight: 3000 });
+
+    vi.stubGlobal(
+      "ImageCapture",
+      class {
+        takePhoto() {
+          return Promise.resolve(new Blob(["still-4-3"], { type: "image/jpeg" }));
+        }
+      },
+    );
+
+    const { modal, video, captureBtn } = buildModal({ videoWidth: 1920, videoHeight: 1080 });
+    modal.dataset.cameraMode = "document";
+    modal._detectedCorners = {
+      tl: { x: 10, y: 10 },
+      tr: { x: 90, y: 10 },
+      br: { x: 90, y: 90 },
+      bl: { x: 10, y: 90 },
+    };
+    video.srcObject = { getVideoTracks: () => [{ readyState: "live" }] };
+
+    attachCaptureHandler(modal, video, captureBtn, vi.fn());
+    captureBtn.click();
+
+    await waitFor(() => expect(mockCropperResolve).toBeTruthy());
+    expect(mockCropperOptions.fallbackCorners).toBeNull();
+  });
+
+  it("falls back to canvas snapshot when ImageCapture.takePhoto rejects", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal(
+      "ImageCapture",
+      class {
+        takePhoto() {
+          return Promise.reject(new Error("camera busy"));
+        }
+      },
+    );
+
+    const { modal, video, captureBtn } = buildModal();
+    video.srcObject = { getVideoTracks: () => [{ readyState: "live" }] };
+
+    attachCaptureHandler(modal, video, captureBtn, vi.fn());
+    captureBtn.click();
+
+    await waitFor(() => expect(mockCropperResolve).toBeTruthy());
+    expect(mockCropperSource).toBeInstanceOf(HTMLCanvasElement);
+  });
+
   it.each([
-    ["encoding the frame fails", { encodeFails: true }],
-    ["the encoded frame cannot be decoded", { loadFails: true }],
+    ["2D context is unavailable", { ctxReturnsNull: true }],
+    ["drawing the video frame throws", { drawThrows: true }],
   ])("stays on the viewfinder and re-enables capture when %s", async (_label, opts) => {
     frame.restore();
     frame = stubFrameCapture(opts);
@@ -721,6 +866,113 @@ describe("warpPerspective", () => {
     };
     expect(warpPerspective(srcCanvas, corners)).toBeNull();
   });
+
+  it("caps output dimensions proportionally to maxDimension (default MAX_IMAGE_DIMENSION)", () => {
+    const srcCanvas = document.createElement("canvas");
+    srcCanvas.width = 4000;
+    srcCanvas.height = 3000;
+    const corners = {
+      tl: { x: 0, y: 0 },
+      tr: { x: 4000, y: 0 },
+      br: { x: 4000, y: 3000 },
+      bl: { x: 0, y: 3000 },
+    };
+    const result = warpPerspective(srcCanvas, corners);
+    expect(result.width).toBe(MAX_IMAGE_DIMENSION);
+    expect(result.height).toBe(Math.round((3000 * MAX_IMAGE_DIMENSION) / 4000));
+  });
+});
+
+describe("mapFallbackCorners", () => {
+  const corners = {
+    tl: { x: 100, y: 50 },
+    tr: { x: 900, y: 50 },
+    br: { x: 900, y: 500 },
+    bl: { x: 100, y: 500 },
+  };
+
+  it("scales corners when aspect ratios match", () => {
+    expect(mapFallbackCorners(corners, 1920, 1080, 3840, 2160)).toEqual({
+      tl: { x: 200, y: 100 },
+      tr: { x: 1800, y: 100 },
+      br: { x: 1800, y: 1000 },
+      bl: { x: 200, y: 1000 },
+    });
+  });
+
+  it("returns null when aspect ratios differ or inputs are invalid", () => {
+    expect(mapFallbackCorners(corners, 1920, 1080, 4000, 3000)).toBeNull();
+    expect(mapFallbackCorners(null, 1920, 1080, 1920, 1080)).toBeNull();
+    expect(mapFallbackCorners(corners, 0, 1080, 1920, 1080)).toBeNull();
+  });
+});
+
+describe("encodeCanvasToBlob", () => {
+  it("preserves PNG when the canvas contains transparent pixels", async () => {
+    const canvas = {
+      width: 10,
+      height: 10,
+      getContext: () => ({
+        getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 0]) }),
+      }),
+      toBlob: vi.fn((cb, type) => cb(new Blob(["png"], { type }))),
+    };
+
+    const blob = await encodeCanvasToBlob(canvas);
+    expect(blob.type).toBe("image/png");
+    expect(canvas.toBlob).toHaveBeenCalledTimes(1);
+    expect(canvas.toBlob).toHaveBeenCalledWith(expect.any(Function), "image/png", undefined);
+  });
+
+  it("returns MAX_QUALITY JPEG in a single call when under target size", async () => {
+    const canvas = {
+      width: 10,
+      height: 10,
+      getContext: () => ({
+        getImageData: () => ({ data: new Uint8ClampedArray([255, 255, 255, 255]) }),
+      }),
+      toBlob: vi.fn((cb, type, _quality) => cb(new Blob(["small"], { type }))),
+    };
+
+    const blob = await encodeCanvasToBlob(canvas, 100);
+    expect(blob.type).toBe("image/jpeg");
+    expect(canvas.toBlob).toHaveBeenCalledTimes(1);
+    expect(canvas.toBlob).toHaveBeenCalledWith(expect.any(Function), "image/jpeg", 0.92);
+  });
+
+  it("binary-searches quality down when MAX_QUALITY exceeds target size", async () => {
+    const canvas = {
+      width: 10,
+      height: 10,
+      getContext: () => ({
+        getImageData: () => ({ data: new Uint8ClampedArray([255, 255, 255, 255]) }),
+      }),
+      toBlob: vi.fn((cb, type, quality) => {
+        const size = quality > 0.85 ? 200 * 1024 : 50 * 1024;
+        cb(new Blob([new Uint8Array(size)], { type }));
+      }),
+    };
+
+    const blob = await encodeCanvasToBlob(canvas, 100);
+    expect(blob.size).toBeLessThanOrEqual(100 * 1024);
+    expect(canvas.toBlob.mock.calls.length).toBeGreaterThan(1);
+    expect(canvas.toBlob.mock.calls.length).toBeLessThanOrEqual(7);
+  });
+
+  it("falls back to MIN_QUALITY JPEG when even MIN_QUALITY exceeds target size", async () => {
+    const canvas = {
+      width: 10,
+      height: 10,
+      getContext: () => ({
+        getImageData: () => ({ data: new Uint8ClampedArray([255, 255, 255, 255]) }),
+      }),
+      toBlob: vi.fn((cb, type) => cb(new Blob([new Uint8Array(500 * 1024)], { type }))),
+    };
+
+    const blob = await encodeCanvasToBlob(canvas, 10);
+    expect(blob.type).toBe("image/jpeg");
+    expect(canvas.toBlob.mock.calls.at(-1)[2]).toBe(0.75);
+  });
 });
 
 describe("normalizeDocumentLighting", () => {
@@ -729,6 +981,43 @@ describe("normalizeDocumentLighting", () => {
     canvas.width = 0;
     canvas.height = 0;
     expect(() => normalizeDocumentLighting(canvas)).not.toThrow();
+    expect(() => normalizeDocumentLighting(null)).not.toThrow();
+  });
+
+  it("reads ImageData, enhances paper and ink, and writes pixels back to the canvas", () => {
+    const w = 64;
+    const h = 64;
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const v = x % 16 === 7 || x % 16 === 8 ? 50 : 200;
+        const p = (y * w + x) * 4;
+        data[p] = v;
+        data[p + 1] = v;
+        data[p + 2] = v;
+        data[p + 3] = 255;
+      }
+    }
+
+    const imgData = { data, width: w, height: h };
+    const putImageData = vi.fn();
+    const getImageData = vi.fn(() => imgData);
+    const mockCanvas = {
+      width: w,
+      height: h,
+      getContext: vi.fn(() => ({ getImageData, putImageData })),
+    };
+
+    normalizeDocumentLighting(mockCanvas);
+
+    expect(mockCanvas.getContext).toHaveBeenCalledWith("2d", { willReadFrequently: true });
+    expect(getImageData).toHaveBeenCalledWith(0, 0, w, h);
+    expect(putImageData).toHaveBeenCalledWith(imgData, 0, 0);
+
+    const paperOffset = (30 * w + 2) * 4;
+    const inkOffset = (30 * w + 23) * 4;
+    expect(data[paperOffset]).toBe(255);
+    expect(data[inkOffset]).toBeLessThan(20);
   });
 });
 

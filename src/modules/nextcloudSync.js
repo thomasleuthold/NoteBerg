@@ -6,31 +6,21 @@
  * Storage Version 2: Hierarchical folder structure
  */
 
-import { fetch as _tauriFetch } from "@tauri-apps/plugin-http";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { APP_NAME, APP_VERSION } from "../config.js";
-import { logger } from "../utils/logger.js";
 import { decryptObject } from "./encryption.js";
 import { getEncryptionKey, isAppUnlocked } from "./masterPassword.js";
 import { extFromMime, mimeFromExt } from "./mime.js";
 import { attemptMerge } from "./noteMerge.js";
 import { noteForUpload } from "./noteUpload.js";
-import {
-  getSecureCredential as _tauriGetSecureCredential,
-  deleteSecureCredential,
-  saveSecureCredential,
-} from "./secureStorage.js";
-import { createDavOps as createSharingDavOps, OWNER_PROPFIND_BODY } from "./sharing/davOps.js";
-import { isForeignGuardActive } from "./sharing/enabled.js";
-import { setNativeOcsTransport } from "./sharing/nextcloudShares.js";
 import { stripLocalFields } from "./sharing/notebookShareFields.js";
 import { canEdit } from "./sharing/sharePermissions.js";
 import {
   checkFileExists,
   clearNoteMoveFlag,
   getFile,
+  getFileInfo,
   getNoteBase,
   getRawNote,
+  isUnreadableFileError,
   permanentlyDeleteNote,
   permanentlyDeleteNotebook,
   permanentlyDeleteNotesInNotebook,
@@ -38,8 +28,6 @@ import {
   saveNote,
 } from "./storage.js";
 import {
-  davHrefToPath,
-  encodeDavPath,
   getAllRequiredFolders,
   getGlobalNotebookTombstonePath,
   getLegacyNotebookPath,
@@ -51,7 +39,6 @@ import {
   getNoteMediaFolder,
   getNotePath,
   getQuickNotesTombstonePath,
-  isPathWithin,
   isSafeId,
   isShareEnded,
   parseNotebookRelativePath,
@@ -59,6 +46,12 @@ import {
   ROOT_FOLDER,
   STORAGE_VERSION,
 } from "./storagePaths.js";
+import { isAuthenticated as isNextcloudAuthenticated } from "./sync_providers/nextcloud/nextcloudAuth.js";
+import { createDavOps } from "./sync_providers/nextcloud/nextcloudProvider.js";
+import { getProvider } from "./sync_providers/registry.js";
+import { SharedRootMissingError } from "./sync_providers/SyncProvider.js";
+import { runInBatches } from "./sync_providers/utils.js";
+import { finishSyncPhase, startSyncPhase, tickSyncProgress } from "./syncProgress.js";
 import {
   addNotebookTombstone,
   addNoteTombstone,
@@ -66,34 +59,48 @@ import {
   createEmptyTombstone,
 } from "./tombstones.js";
 
+// Nextcloud account handling lives in sync_providers/nextcloud/nextcloudAuth.js;
+// these are re-exported so that callers of this module are unchanged.
+export {
+  clearCredentials,
+  dropCredentialsCache,
+  getCurrentUserIdentity,
+  getStoredCredentials,
+  migrateCredentials,
+  startLoginFlow,
+  testConnection,
+} from "./sync_providers/nextcloud/nextcloudAuth.js";
+
 // The merge itself lives in noteMerge.js so the Nextcloud app build can use it too
-export { attemptMerge };
+export { attemptMerge, createDavOps, SharedRootMissingError };
 
-// ─── HTTP / credential providers ──────────────────────────────────────────────
-// The real Tauri implementations. (Previously these were injectable for an
-// off-thread SyncWorker that no longer exists.)
-const _fetch = _tauriFetch;
-const _getSecureCredential = _tauriGetSecureCredential;
+/** Account identifier of the active (or pinned) sync provider, or null when unavailable. */
+export async function getCurrentUserId(provider = getProvider()) {
+  return typeof provider?.getUserId === "function" ? provider.getUserId() : null;
+}
 
-const NEXTCLOUD_STORAGE_KEY = "nextcloud_credentials";
-const LEGACY_STORAGE_KEY = "nextcloud_credentials"; // Same key used in localStorage
+/** Whether the provider in use is signed in (what sync, the footer and auto-sync ask). */
+export function isAuthenticated(provider = getProvider()) {
+  return provider.isAuthenticated();
+}
 
-/**
- * Build a Basic Auth header value that is safe for non-Latin1 credentials.
- * `btoa()` throws on characters outside Latin1; this encodes via TextEncoder first.
- */
-function basicAuth(loginName, appPassword) {
-  const raw = `${loginName}:${appPassword}`;
-  try {
-    return `Basic ${btoa(raw)}`;
-  } catch (_e) {
-    // Fallback: encode each code-point via percent-encoding then btoa
-    const bytes = new TextEncoder().encode(raw);
-    let latin1 = "";
-    for (const b of bytes) latin1 += String.fromCharCode(b);
-    return `Basic ${btoa(latin1)}`;
+async function requireAuthenticated(provider) {
+  if (!(await isAuthenticated(provider))) {
+    throw new Error("Not authenticated");
   }
 }
+
+/** Sign the provider in use out and forget its login on this device. */
+export async function disconnectSync() {
+  const provider = getProvider();
+  if (typeof provider.disconnect !== "function") {
+    throw new Error(`The sync provider ${provider.id} cannot be disconnected`);
+  }
+  await provider.disconnect();
+}
+
+/** Whether a Nextcloud account is connected, whichever provider is in use (the Nextcloud settings ask). */
+export { isNextcloudAuthenticated };
 
 // Ceiling on the total bytes of media downloads held in memory at once.
 //
@@ -137,17 +144,6 @@ async function acquireMediaBudget(bytes) {
     // small requests but not one large one, and only the waiters know their size.
     while (_mediaBudgetWaiters.length > 0) _mediaBudgetWaiters.shift()();
   };
-}
-
-// Helper for batching promises
-async function runInBatches(items, batchSize, fn) {
-  const results = [];
-  for (let i = 0; i < items.length; i += batchSize) {
-    const batch = items.slice(i, i + batchSize);
-    const batchResults = await Promise.all(batch.map(fn));
-    results.push(...batchResults);
-  }
-  return results;
 }
 
 /**
@@ -272,10 +268,10 @@ function takeFieldsFrom(note, failed, source) {
  *   fetched — the caller skips the upload this cycle and retries next sync,
  *   rather than blank fields the server may still hold.
  */
-async function fillUndecryptableFieldsFromServer(note, failed, path) {
+async function fillUndecryptableFieldsFromServer(note, failed, path, provider = getProvider()) {
   let content;
   try {
-    ({ content } = await downloadFile(path));
+    ({ content } = await downloadFile(path, false, provider));
   } catch (e) {
     console.warn(
       `[Sync] Note ${note.id}: could not fetch the server copy to recover ${failed.join(", ")} — skipping this upload, will retry:`,
@@ -373,941 +369,33 @@ async function decryptNoteFromNextcloud(note) {
   return decryptedNote;
 }
 
-/**
- * Migrate credentials from localStorage to secure storage
- * Called once on app startup
- */
-export async function migrateCredentials() {
-  try {
-    const legacyCredString = localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (!legacyCredString) {
-      return;
-    }
+// ─── Server access ────────────────────────────────────────────────────────────
+// Everything below talks to the server through a SyncProvider (see sync_providers/).
+// Call sites pin `provider = getProvider()` at entry so a provider switch mid-pass
+// cannot split one pass across two servers.
 
-    const existingCreds = await _getSecureCredential(NEXTCLOUD_STORAGE_KEY);
-    if (existingCreds) {
-      localStorage.removeItem(LEGACY_STORAGE_KEY);
-      return;
-    }
-
-    await saveSecureCredential(NEXTCLOUD_STORAGE_KEY, legacyCredString);
-    dropCredentialsCache();
-    localStorage.removeItem(LEGACY_STORAGE_KEY);
-    console.info("[NextcloudSync] Migrated credentials to secure storage");
-  } catch (error) {
-    console.error("[NextcloudSync] Failed to migrate credentials:", error);
-  }
-}
-
-// The credentials as last read, so the many requests of a sync (the open note's
-// live sync makes about six in a row) do not each go to the keystore: on Android
-// that is a native plugin call with an AES-GCM decrypt, tens of ms apiece. Held
-// as the stored string and parsed per call, so a caller cannot change the cache.
-// Every write in this module drops it; the lifetime only bounds a change made
-// elsewhere. Never holds "nothing" or a failure.
-const CREDENTIALS_CACHE_MS = 60_000;
-let credentialsCache = null; // { raw: string, at: number }
-
-/** Forget the cached credentials (a write drops them itself; tests that rewrite the keystore call this). */
-export function dropCredentialsCache() {
-  credentialsCache = null;
+function createFolder(path, provider = getProvider()) {
+  return provider.mkdir(path);
 }
 
 /**
- * Get stored Nextcloud credentials from secure storage
- */
-export async function getStoredCredentials() {
-  try {
-    if (credentialsCache && Date.now() - credentialsCache.at < CREDENTIALS_CACHE_MS) {
-      return JSON.parse(credentialsCache.raw);
-    }
-    const credString = await _getSecureCredential(NEXTCLOUD_STORAGE_KEY);
-    if (credString) {
-      const parsed = JSON.parse(credString);
-      credentialsCache = { raw: credString, at: Date.now() };
-      return parsed;
-    }
-    return null;
-  } catch (error) {
-    console.error("[NextcloudSync] Failed to get credentials:", error);
-    return null;
-  }
-}
-
-/**
- * Save Nextcloud credentials to secure storage
- */
-async function saveCredentials(credentials) {
-  dropCredentialsCache();
-  try {
-    const credString = JSON.stringify(credentials);
-    await saveSecureCredential(NEXTCLOUD_STORAGE_KEY, credString);
-    dropCredentialsCache(); // a read during the write may have cached the old value
-
-    // Verify save worked
-    const verifyRead = await _getSecureCredential(NEXTCLOUD_STORAGE_KEY);
-    if (!verifyRead) {
-      console.error("[NextcloudSync] Credential save verification failed");
-    }
-  } catch (error) {
-    console.error("[NextcloudSync] Failed to save credentials:", error);
-    throw error;
-  }
-}
-
-/**
- * Clear stored credentials from secure storage
- */
-export async function clearCredentials() {
-  dropCredentialsCache();
-  resetUserIdLookup();
-  try {
-    await deleteSecureCredential(NEXTCLOUD_STORAGE_KEY);
-  } catch (error) {
-    console.error("Failed to clear credentials:", error);
-    throw error;
-  }
-}
-
-// ─── WebDAV account root ──────────────────────────────────────────────────────
-// WebDAV paths are keyed by the Nextcloud *user ID*, which is not necessarily
-// the login name Login Flow v2 returns: LDAP/AD backends map accounts to UUIDs,
-// and users may log in with an email address or alias. Basic auth accepts the
-// login name, but /remote.php/dav/files/{loginName}/ does not exist on such
-// servers and every request fails (MKCOL answers 409).
-//
-// The user ID is fetched from OCS at login and stored as `creds.userId`.
-// Credentials saved before that field existed are backfilled lazily on first
-// use. Until the lookup succeeds the login name is used — exactly the previous
-// behavior, which is correct whenever login name and user ID coincide.
-
-// After a failed lookup, keep using the login name for this long before asking
-// OCS again, so a sync cycle does not double every request against a server
-// whose OCS endpoint is unreachable.
-const USER_ID_RETRY_MS = 5 * 60 * 1000;
-
-let _userIdLookup = null; // { key, promise } — dedupes concurrent backfills
-let _userIdFailure = null; // { key, at } — last failed backfill
-
-function resetUserIdLookup() {
-  _userIdLookup = null;
-  _userIdFailure = null;
-}
-
-/**
- * Ask Nextcloud for the internal user ID of the authenticated account.
- * @throws when the server does not answer with a usable ID
- */
-async function fetchUserId(serverUrl, authHeader) {
-  const response = await _fetch(`${serverUrl}/ocs/v2.php/cloud/user?format=json`, {
-    method: "GET",
-    headers: {
-      Authorization: authHeader,
-      "OCS-APIRequest": "true",
-      Accept: "application/json",
-    },
-  });
-  if (!response.ok) {
-    throw new Error(`OCS user lookup failed: ${response.status} ${response.statusText}`);
-  }
-  const userId = (await response.json())?.ocs?.data?.id;
-  if (typeof userId !== "string" || !userId) {
-    throw new Error("OCS user lookup returned no user id");
-  }
-  return userId;
-}
-
-/**
- * Store a backfilled user ID — but only onto the same account it was looked up
- * for. A logout or re-login while the lookup was in flight must not be undone.
- */
-async function persistUserId(creds, userId) {
-  const current = await getStoredCredentials();
-  if (
-    current?.serverUrl !== creds.serverUrl ||
-    current?.loginName !== creds.loginName ||
-    current?.appPassword !== creds.appPassword
-  ) {
-    return;
-  }
-  await saveCredentials({ ...current, userId });
-}
-
-async function backfillUserId(creds, key) {
-  try {
-    const userId = await fetchUserId(
-      creds.serverUrl,
-      basicAuth(creds.loginName, creds.appPassword),
-    );
-    await persistUserId(creds, userId);
-    _userIdFailure = null;
-    return userId;
-  } catch (error) {
-    logger.warning("NextcloudSync", "User ID lookup failed — using login name for WebDAV paths", {
-      message: error?.message ?? String(error),
-    });
-    _userIdFailure = { key, at: Date.now() };
-    return creds.loginName;
-  }
-}
-
-/**
- * The user ID to put into WebDAV paths for `creds`.
- */
-async function resolveUserId(creds) {
-  if (creds.userId) return creds.userId;
-
-  const key = `${creds.serverUrl}\n${creds.loginName}`;
-  if (_userIdFailure?.key === key && Date.now() - _userIdFailure.at < USER_ID_RETRY_MS) {
-    return creds.loginName;
-  }
-  if (_userIdLookup?.key !== key) {
-    const promise = backfillUserId(creds, key).finally(() => {
-      if (_userIdLookup?.promise === promise) _userIdLookup = null;
-    });
-    _userIdLookup = { key, promise };
-  }
-  return _userIdLookup.promise;
-}
-
-/**
- * The Nextcloud user ID of the signed-in account (null when signed out).
- * Used to attribute edits (`lastModifiedBy`) and to recognise our own files.
- */
-export async function getCurrentUserId() {
-  const creds = await getStoredCredentials();
-  return creds ? resolveUserId(creds) : null;
-}
-
-/**
- * The user ID together with whether the server confirmed it. When the lookup
- * fails, getCurrentUserId() falls back to the login name, which is often but not
- * always the user ID. That guess is good enough to address WebDAV (a wrong one
- * simply fails), but never for deciding that something belongs to another user.
- * @returns {Promise<{uid: string|null, confirmed: boolean}>}
- */
-export async function getCurrentUserIdentity() {
-  const uid = await getCurrentUserId();
-  // A confirmed ID is stored with the credentials; the fallback never is
-  const stored = (await getStoredCredentials())?.userId ?? null;
-  return { uid, confirmed: Boolean(uid) && stored === uid };
-}
-
-/**
- * Everything a WebDAV request needs from the stored account: the auth header
- * and URL builders rooted at the user's DAV principal.
- * @throws when not authenticated
- */
-async function getDavAccount() {
-  const creds = await getStoredCredentials();
-  if (!creds) throw new Error("Not authenticated");
-
-  const user = encodeURIComponent(await resolveUserId(creds));
-  const davRoot = `${creds.serverUrl}/remote.php/dav`;
-  return {
-    authHeader: basicAuth(creds.loginName, creds.appPassword),
-    fileUrl: (path) => `${davRoot}/files/${user}${encodeDavPath(path)}`,
-    uploadUrl: (uploadId) => `${davRoot}/uploads/${user}/${uploadId}`,
-  };
-}
-
-// The sharing API (OCS) authenticates like WebDAV does: the stored app password,
-// through the Tauri client
-setNativeOcsTransport(async () => {
-  const creds = await getStoredCredentials();
-  if (!creds) throw new Error("Not authenticated");
-  return {
-    baseUrl: creds.serverUrl,
-    fetch: _fetch,
-    headers: { Authorization: basicAuth(creds.loginName, creds.appPassword) },
-    userId: await resolveUserId(creds),
-  };
-});
-
-/**
- * Check if user is authenticated
- */
-export async function isAuthenticated() {
-  const creds = await getStoredCredentials();
-  return !!(creds?.serverUrl && creds.loginName && creds.appPassword);
-}
-
-/**
- * Normalize a user-entered server URL: default to https:// when no scheme
- * was typed, and strip a trailing slash. Without this, a bare host like
- * "example.com" is treated as a path relative to the webview's own origin
- * (tauri.localhost) instead of an absolute URL.
- */
-function normalizeServerUrl(serverUrl) {
-  serverUrl = serverUrl.trim().replace(/\/$/, "");
-  if (!/^https?:\/\//i.test(serverUrl)) {
-    serverUrl = `https://${serverUrl}`;
-  }
-  return serverUrl;
-}
-
-/**
- * Test connection to Nextcloud server
- */
-export async function testConnection(serverUrl) {
-  serverUrl = normalizeServerUrl(serverUrl);
-
-  try {
-    const response = await _fetch(`${serverUrl}/status.php`, {
-      headers: {
-        "User-Agent": `${APP_NAME}/${APP_VERSION}`,
-      },
-    });
-    if (!response.ok) {
-      return { success: false, error: `Server returned HTTP ${response.status}` };
-    }
-    let data;
-    try {
-      data = await response.json();
-    } catch (jsonErr) {
-      console.error("[NextcloudSync] testConnection: invalid JSON from status.php", jsonErr);
-      return {
-        success: false,
-        error: "Server did not return valid JSON — not a Nextcloud server?",
-      };
-    }
-
-    if (data.installed && data.version) {
-      return {
-        success: true,
-        version: data.version,
-        versionstring: data.versionstring,
-      };
-    }
-
-    return { success: false, error: "Not a valid Nextcloud server" };
-  } catch (error) {
-    // Capture the full error (reqwest includes the underlying cause — DNS, TLS,
-    // connection refused — after the URL) in the copyable debug logs.
-    logger.error("NextcloudSync", "testConnection failed", {
-      url: `${serverUrl}/status.php`,
-      name: error?.name,
-      message: error?.message ?? String(error),
-    });
-    return { success: false, error: error?.message || String(error) };
-  }
-}
-
-/**
- * Start Nextcloud Login Flow v2
- * Returns a promise that resolves when authentication is complete
- * Calls onLoginUrlReady callback with login URL when available
- */
-export async function startLoginFlow(serverUrl, onLoginUrlReady = null) {
-  serverUrl = normalizeServerUrl(serverUrl);
-
-  try {
-    // Step 1: Initialize login flow
-    console.log("Initializing Login Flow v2 for:", serverUrl);
-
-    let initResponse;
-    try {
-      initResponse = await _fetch(`${serverUrl}/index.php/login/v2`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-          "OCS-APIRequest": "true",
-          "User-Agent": `${APP_NAME}/${APP_VERSION}`,
-        },
-        body: "",
-      });
-    } catch (fetchError) {
-      console.error("Fetch error:", fetchError);
-      throw new Error(`Network error: ${fetchError.message || "Failed to connect to server"}`);
-    }
-
-    console.log("Init response status:", initResponse.status);
-
-    if (!initResponse.ok) {
-      const errorText = await initResponse.text();
-      console.error("Init response error:", errorText);
-      throw new Error(
-        `Failed to initialize login flow: ${initResponse.status} ${initResponse.statusText}`,
-      );
-    }
-
-    // SECURITY: never log the response body or parsed data — it contains the
-    // poll token, which lets anyone reading the log obtain the app password
-    // while the login flow is open (~20 min).
-    const responseText = await initResponse.text();
-
-    if (!responseText || responseText.trim() === "") {
-      console.error("Empty response from server");
-      throw new Error("Empty response from server");
-    }
-
-    let initData;
-    try {
-      initData = JSON.parse(responseText);
-    } catch (e) {
-      console.error("Failed to parse init response as JSON:", e);
-      throw new Error(`Invalid JSON response from server: ${e.message}`);
-    }
-
-    const { poll, login } = initData;
-
-    if (!poll || !login) {
-      console.error("Invalid login flow response - missing poll or login");
-      throw new Error("Invalid login flow response - missing poll or login");
-    }
-
-    // Extract token from poll object
-    const token = poll.token;
-    const endpoint = poll.endpoint;
-
-    if (!token || !endpoint) {
-      console.error("Invalid poll response - missing token or endpoint");
-      throw new Error("Invalid poll response - missing token or endpoint");
-    }
-
-    console.log("Login Flow initialized, poll endpoint:", endpoint);
-
-    // Step 2: Provide login URL to callback (for UI display)
-    if (onLoginUrlReady) {
-      onLoginUrlReady(login);
-    }
-
-    // Step 3: Try to open login page in default browser
-    console.log("Opening login page in browser...");
-    try {
-      await openUrl(login);
-      console.log("Browser opened successfully");
-    } catch (openError) {
-      console.warn("Failed to open URL automatically:", openError);
-      // If automatic opening fails, user can still use the URL field
-    }
-
-    // Step 3: Poll for credentials (browser-based, no popup to track)
-    const credentials = await pollForCredentials(endpoint, token, null);
-
-    // Step 4: Save credentials
-    const savedCreds = {
-      serverUrl,
-      loginName: credentials.loginName,
-      appPassword: credentials.appPassword,
-    };
-
-    // A failed lookup must not fail the login: without userId the first sync
-    // retries it (see resolveUserId).
-    resetUserIdLookup();
-    try {
-      savedCreds.userId = await fetchUserId(
-        serverUrl,
-        basicAuth(savedCreds.loginName, savedCreds.appPassword),
-      );
-    } catch (error) {
-      logger.warning("NextcloudSync", "User ID lookup after login failed — will retry on sync", {
-        message: error?.message ?? String(error),
-      });
-    }
-
-    await saveCredentials(savedCreds);
-    console.log("Nextcloud authentication successful");
-
-    return savedCreds;
-  } catch (error) {
-    console.error("Login flow error:", error);
-    throw error;
-  }
-}
-
-/**
- * Poll for credentials after user completes login
- */
-async function pollForCredentials(endpoint, token, popup) {
-  const maxAttempts = 60; // 5 minutes (60 * 5 seconds)
-  let attempts = 0;
-
-  return new Promise((resolve, reject) => {
-    console.log("Starting to poll for credentials. Please complete login in your browser...");
-
-    const pollInterval = setInterval(async () => {
-      attempts++;
-
-      // Check if popup was closed (only if popup exists)
-      if (popup?.closed) {
-        clearInterval(pollInterval);
-        reject(new Error("Login cancelled by user"));
-        return;
-      }
-
-      // Check if max attempts reached
-      if (attempts > maxAttempts) {
-        clearInterval(pollInterval);
-        if (popup) popup.close();
-        reject(new Error("Login timeout - please try again"));
-        return;
-      }
-
-      try {
-        // Poll endpoint with token as URL parameter (not body!)
-        const pollUrl = `${endpoint}?token=${encodeURIComponent(token)}`;
-        console.log(`Polling attempt ${attempts}/${maxAttempts}...`);
-
-        const response = await _fetch(pollUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-        });
-
-        if (response.status === 404) {
-          // Still waiting for user to complete login
-          console.log("Waiting for user to complete login...");
-          return;
-        }
-
-        if (!response.ok) {
-          clearInterval(pollInterval);
-          if (popup) popup.close();
-          reject(new Error(`Polling failed: ${response.status} ${response.statusText}`));
-          return;
-        }
-
-        // Success! We have credentials
-        const data = await response.json();
-        console.log("Login successful! Credentials received.");
-        clearInterval(pollInterval);
-        if (popup) popup.close();
-        resolve(data);
-      } catch (error) {
-        // Continue polling on network errors
-        console.warn("Poll attempt failed:", error.message);
-      }
-    }, 5000); // Poll every 5 seconds
-  });
-}
-
-/**
- * Create a folder in Nextcloud using WebDAV
- */
-async function createFolder(path) {
-  const { authHeader, fileUrl } = await getDavAccount();
-
-  const response = await _fetch(fileUrl(path), {
-    method: "MKCOL",
-    headers: {
-      Authorization: authHeader,
-      "OCS-APIRequest": "true",
-    },
-  });
-
-  if (response.status === 405) {
-    // Folder already exists
-    return true;
-  }
-
-  if (!response.ok && response.status !== 201) {
-    throw new Error(`Failed to create folder: ${response.status} ${response.statusText}`);
-  }
-
-  return true;
-}
-
-// Above this size, a Blob body is uploaded via Nextcloud's chunked-upload
-// endpoint instead of a single PUT.
-//
-// This is NOT a network optimisation — it is a hard memory constraint imposed by
-// the Tauri HTTP plugin. `@tauri-apps/plugin-http`'s fetch cannot stream a body:
-// it does `Array.from(new Uint8Array(await req.arrayBuffer()))` and passes the
-// result through the JSON IPC bridge to Rust. Every byte becomes a boxed JS
-// number (~8 bytes) and then ~4 more bytes of JSON text, so a single PUT costs
-// roughly 12x the file size in transient allocation — a 120MB PDF (a scanned
-// 1500-page book) peaks over 1.3GB and the Android WebView renderer is
-// OOM-killed by the kernel. There is no JS exception to catch: the app vanishes
-// mid-sync, and because the upload never completes the note stays synced=false
-// and crashes again on the next sync, including at app start.
-//
-// The native WebView fetch would stream this correctly but is unusable here:
-// WebDAV requests to the Nextcloud host are cross-origin and blocked by CORS.
-// So the only lever from JS is to keep each individual body small; chunking is
-// the fix, and a byte budget (as used for downloads) is not — that bounds
-// concurrent files, while this blowup is per-file and happens with just one.
-const CHUNKED_UPLOAD_THRESHOLD = 8 * 1024 * 1024;
-const CHUNK_SIZE = 8 * 1024 * 1024;
-
-/**
- * Upload a large Blob via Nextcloud's chunked-upload endpoint.
- *
- * Three plain WebDAV verbs against /remote.php/dav/uploads/{user}/{uploadId}/:
- *   MKCOL  the session directory
- *   PUT    each chunk, named by its 1-based index
- *   MOVE   .file to the destination, which assembles the chunks server-side
- *
- * Chunks are sent SEQUENTIALLY on purpose. Uploading them in parallel would put
- * several chunks through the IPC marshalling above at once and reintroduce the
- * very memory spike this exists to avoid.
- *
- * Not resumable: on failure the session directory is deleted and the error
- * propagates, leaving the note synced=false so the ordinary retry starts over.
- * Cross-restart resume is real complexity for a rare case, so it is out of scope.
- */
-async function uploadFileChunked(path, blob, mtime = null) {
-  const { authHeader, fileUrl, uploadUrl } = await getDavAccount();
-
-  // Session-directory name only — never persisted, so a timestamp plus random
-  // suffix is enough to keep concurrent uploads from colliding.
-  const uploadId = `noteberg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const uploadRoot = uploadUrl(uploadId);
-  const destinationUrl = fileUrl(path);
-
-  const mkcolResponse = await _fetch(uploadRoot, {
-    method: "MKCOL",
-    headers: { Authorization: authHeader, "OCS-APIRequest": "true" },
-  });
-  if (!mkcolResponse.ok && mkcolResponse.status !== 201) {
-    throw new Error(
-      `Failed to create chunked upload session: ${mkcolResponse.status} ${mkcolResponse.statusText}`,
-    );
-  }
-
-  try {
-    const totalChunks = Math.ceil(blob.size / CHUNK_SIZE);
-    for (let index = 0; index < totalChunks; index++) {
-      const start = index * CHUNK_SIZE;
-      // blob.slice() is a view over the same underlying data — it does not copy
-      // the payload, so only the sliced chunk is ever marshalled.
-      const chunk = blob.slice(start, Math.min(start + CHUNK_SIZE, blob.size));
-
-      const chunkHeaders = {
-        Authorization: authHeader,
-        "Content-Type": "application/octet-stream",
-        "Cache-Control": "no-cache",
-      };
-      // Raw bytes over IPC where the app can (putFileRaw); the HTTP plugin otherwise
-      const sent = await putFileRaw(`/${uploadId}/${index + 1}`, chunk, chunkHeaders, {
-        tree: "uploads",
-      });
-      const chunkResponse = sent
-        ? { ok: sent.status >= 200 && sent.status < 300, status: sent.status, statusText: "" }
-        : await _fetch(`${uploadRoot}/${index + 1}`, {
-            method: "PUT",
-            headers: chunkHeaders,
-            body: chunk,
-          });
-
-      if (!chunkResponse.ok && chunkResponse.status !== 201 && chunkResponse.status !== 204) {
-        throw new Error(
-          `Failed to upload chunk ${index + 1}/${totalChunks}: ${chunkResponse.status} ${chunkResponse.statusText}`,
-        );
-      }
-    }
-
-    const moveHeaders = {
-      Authorization: authHeader,
-      Destination: destinationUrl,
-      "OCS-APIRequest": "true",
-    };
-    // Carried on the MOVE rather than the chunk PUTs — the destination file only
-    // comes into existence when the chunks are assembled.
-    if (mtime) {
-      moveHeaders["X-OC-Mtime"] = Math.floor(new Date(mtime).getTime() / 1000).toString();
-    }
-
-    const moveResponse = await _fetch(`${uploadRoot}/.file`, {
-      method: "MOVE",
-      headers: moveHeaders,
-    });
-
-    if (!moveResponse.ok && moveResponse.status !== 201 && moveResponse.status !== 204) {
-      throw new Error(
-        `Failed to assemble chunked upload: ${moveResponse.status} ${moveResponse.statusText}`,
-      );
-    }
-
-    let newEtag = moveResponse.headers?.get("etag")?.replace(/"/g, "");
-    if (!newEtag) {
-      try {
-        const headResponse = await _fetch(destinationUrl, {
-          method: "HEAD",
-          headers: { Authorization: authHeader },
-        });
-        if (headResponse.ok) {
-          newEtag = headResponse.headers?.get("etag")?.replace(/"/g, "");
-        }
-      } catch (_e) {
-        // Etag is optional for media uploads — callers of the Blob path ignore it.
-      }
-    }
-    return newEtag;
-  } catch (error) {
-    // Best-effort cleanup so a failed session does not accumulate on the server.
-    try {
-      await _fetch(uploadRoot, {
-        method: "DELETE",
-        headers: { Authorization: authHeader },
-      });
-    } catch (_e) {
-      // Cleanup failure must not mask the original upload error.
-    }
-    throw error;
-  }
-}
-
-/**
- * Upload a file to Nextcloud using WebDAV
- * Uses X-OC-Mtime to set the modification time to match local file
  * @param {string|null} etag - If set, sent as If-Match so a concurrent remote
  *   change fails the upload (412) instead of being overwritten.
- * @param {boolean} options.requireAbsent - Send If-None-Match: * so the upload
- *   fails (412) if the file already exists (used for tombstone creation races).
+ * @param {boolean} options.requireAbsent - the upload fails (412) if the file already exists
  */
-async function uploadFile(
+function uploadFile(
   path,
   content,
   mtime = null,
   etag = null,
-  { requireAbsent = false } = {},
+  { requireAbsent = false, provider = getProvider() } = {},
 ) {
-  const { authHeader, fileUrl } = await getDavAccount();
-
-  // Large binaries go through the chunked endpoint (see CHUNKED_UPLOAD_THRESHOLD).
-  // Only media uploads pass a Blob, and that call site passes no etag/mtime/
-  // requireAbsent — the If-Match conflict handling below is JSON-only and stays
-  // unreachable from here. Asserted rather than assumed: silently dropping an
-  // If-Match would turn a conflict-detected upload into a blind overwrite.
-  if (typeof Blob !== "undefined" && content instanceof Blob) {
-    if (etag || requireAbsent) {
-      throw new Error("uploadFile: If-Match/If-None-Match are not supported for Blob bodies");
-    }
-    if (content.size > CHUNKED_UPLOAD_THRESHOLD) {
-      return uploadFileChunked(path, content, mtime);
-    }
-  }
-
-  const webdavUrl = fileUrl(path);
-
-  const headers = {
-    Authorization: authHeader,
-    // Every other caller uploads JSON; only media passes a Blob. Sending
-    // application/json for binary media was harmless (WebDAV stores the bytes
-    // either way) but wrong, and it misleads anything reading the file back.
-    "Content-Type":
-      typeof Blob !== "undefined" && content instanceof Blob
-        ? content.type || "application/octet-stream"
-        : "application/json",
-    "Cache-Control": "no-cache",
-    Pragma: "no-cache",
-  };
-
-  // Set modification time if provided (Nextcloud-specific header)
-  if (mtime) {
-    headers["X-OC-Mtime"] = Math.floor(new Date(mtime).getTime() / 1000).toString();
-  }
-
-  // Use ETag to prevent overwriting changes (If-Match)
-  if (etag) {
-    headers["If-Match"] = `"${etag}"`;
-  } else if (requireAbsent) {
-    headers["If-None-Match"] = "*";
-  }
-
-  // The body as raw bytes over IPC where the app can (putFileRaw); the HTTP
-  // plugin otherwise
-  const sent = await putFileRaw(path, content, headers);
-  const response = sent
-    ? null
-    : await _fetch(webdavUrl, {
-        method: "PUT",
-        headers,
-        body: content,
-      });
-  const status = sent ? sent.status : response.status;
-  const ok = status >= 200 && status < 300;
-
-  if (status === 412) {
-    // Remote changed since our last sync. Do NOT force-overwrite — fail this
-    // upload so the item stays synced=false and the next sync cycle downloads
-    // the remote version, merges, and re-uploads.
-    const err = new Error(`Upload conflict (412) for ${path} — remote changed since last sync`);
-    err.status = 412;
-    throw err;
-  }
-
-  if (!ok) {
-    if (response) console.error("Upload error:", await response.text());
-    const err = new Error(`Failed to upload file: ${status} ${response?.statusText ?? ""}`.trim());
-    err.status = status;
-    throw err;
-  }
-
-  let newEtag = sent ? sent.etag || undefined : response.headers.get("etag")?.replace(/"/g, "");
-
-  // If ETag is missing (e.g. 204 response), try to fetch it via HEAD
-  if (!newEtag && ok) {
-    try {
-      const headResponse = await _fetch(webdavUrl, {
-        method: "HEAD",
-        headers: {
-          Authorization: headers.Authorization,
-        },
-      });
-      newEtag = headResponse.headers.get("etag")?.replace(/"/g, "");
-    } catch (e) {
-      console.warn("Failed to fetch ETag after upload:", e);
-    }
-  }
-
-  if (!newEtag) {
-    throw new Error("Server did not return an ETag for the uploaded file");
-  }
-
-  return newEtag;
+  return provider.write(path, content, { mtime, ifMatch: etag, requireAbsent });
 }
 
-// Set once the app turns out not to have the raw upload command (an older
-// build): every upload then goes through the HTTP plugin
-let rawUploadUnavailable = false;
-
-const IS_ANDROID = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
-
-async function toBytes(content) {
-  return typeof content === "string"
-    ? new TextEncoder().encode(content)
-    : new Uint8Array(await content.arrayBuffer());
-}
-
-async function toBase64(content) {
-  const blob = content instanceof Blob ? content : new Blob([content]);
-  const url = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
-  return url.slice(url.indexOf(",") + 1);
-}
-
-/**
- * PUT a body into the user's own Nextcloud files through the app's
- * `nc_put_file` command, which takes the body as raw bytes. The HTTP plugin
- * sends a body over IPC as a JSON array of numbers, one per byte: uploading a
- * 1.3 MB note blocked the main thread for about 1.5 s, while the user writes
- * (review P4). The command reads the server and the login from the stored
- * credentials itself; this side names only the path and the conditions.
- * @param {string} path - in the user's file tree
- * @param {string|Blob} content
- * @param {object} headers - the upload's headers as built for the plugin
- * @param {{tree?: "files"|"uploads"}} [options] - the user's files (default), or
- *   their chunked-upload area (`path` is then `/<session>/<n>`)
- * @returns {Promise<{status: number, etag: string|null}|null>} null when the
- *   command cannot be used here (not the app, an older build, credentials it
- *   cannot read): the caller uses the plugin then
- */
-async function putFileRaw(path, content, headers, { tree = "files" } = {}) {
-  if (rawUploadUnavailable) return null;
-  if (typeof window === "undefined" || window.__TAURI_INTERNALS__ === undefined) return null;
-  // Android's IPC cannot carry raw bytes (Tauri always uses postMessage there,
-  // which JSON-encodes a typed array as one number per byte): send one base64
-  // string instead, encoded natively by FileReader rather than in a JS loop
-  const body = IS_ANDROID ? await toBase64(content) : await toBytes(content);
-  const ipcHeaders = {
-    // Encoded: IPC header values are ASCII, a shared folder's name need not be
-    "x-nb-path": encodeDavPath(path),
-    "x-nb-content-type": headers["Content-Type"],
-    "x-nb-tree": tree,
-  };
-  if (headers["If-Match"]) ipcHeaders["x-nb-if-match"] = headers["If-Match"].replace(/"/g, "");
-  if (headers["If-None-Match"]) ipcHeaders["x-nb-if-none-match"] = headers["If-None-Match"];
-  if (headers["X-OC-Mtime"]) ipcHeaders["x-nb-mtime"] = headers["X-OC-Mtime"];
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return await invoke("nc_put_file", body, { headers: ipcHeaders });
-  } catch (error) {
-    const message = String(error?.message ?? error);
-    // The command is not there, or cannot sign in: the plugin can still upload
-    if (/not found|not allowed|not signed in|unreadable|not http|raw byte body/i.test(message)) {
-      if (/not found|not allowed|raw byte body/i.test(message)) rawUploadUnavailable = true;
-      console.warn("[Sync] Raw upload unavailable, using the HTTP plugin:", message);
-      return null;
-    }
-    // The request itself failed (network): as any failed upload
-    throw new Error(message);
-  }
-}
-
-/**
- * Download a file from Nextcloud using WebDAV
- */
-async function downloadFile(path, asBinary = false) {
-  const { authHeader, fileUrl } = await getDavAccount();
-
-  const response = await _fetch(fileUrl(path), {
-    method: "GET",
-    headers: {
-      Authorization: authHeader,
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-    },
-  });
-
-  if (response.status === 404) {
-    return { content: null, etag: null };
-  }
-
-  if (!response.ok) {
-    throw new Error(`Failed to download file: ${response.status} ${response.statusText}`);
-  }
-
-  if (asBinary) {
-    // The in-flight byte budget is reserved from the advertised Content-Length
-    // *before* the body is read, and held by the caller until the blob has been
-    // persisted and dropped — reserving after the read would defeat the point.
-    // A missing/!ok Content-Length reserves nothing rather than guessing, so an
-    // unknown-length response still downloads instead of blocking the sync.
-    const declared = Number.parseInt(response.headers.get("content-length") || "", 10);
-    const reserveBytes = Number.isFinite(declared) && declared > 0 ? declared : 0;
-    const release = await acquireMediaBudget(reserveBytes);
-    try {
-      // response.blob() rather than arrayBuffer(): the caller hands this straight
-      // to saveFile, which stores a Blob as-is. Reading an ArrayBuffer here forced
-      // a `new Blob([content])` copy at the call site and cost a second full-size
-      // allocation of every media file — fatal on large PDFs on low-end Android.
-      const content = await response.blob();
-      const etag = response.headers.get("etag")?.replace(/"/g, "");
-      return { content, etag, releaseBudget: release };
-    } catch (e) {
-      release();
-      throw e;
-    }
-  }
-
-  const content = await response.text();
-  const etag = response.headers.get("etag")?.replace(/"/g, "");
-  return { content, etag };
-}
-
-/**
- * File operations on the user's own tree for the sharing module (root guard,
- * share discovery), over Basic auth through the Tauri client. Their semantics
- * are shared with the Nextcloud app build (sharing/davOps.js).
- * @returns {import("./sharing/sharedRoots.js").DavOps}
- */
-export function createDavOps() {
-  return createSharingDavOps({
-    async request(method, path, { headers = {}, body, destination } = {}) {
-      const { authHeader, fileUrl } = await getDavAccount();
-      return _fetch(fileUrl(path), {
-        method,
-        headers: {
-          Authorization: authHeader,
-          "Cache-Control": "no-cache",
-          ...(destination ? { Destination: fileUrl(destination) } : {}),
-          ...headers,
-        },
-        body,
-      });
-    },
-    mkcol: async (path) => {
-      await createFolder(path);
-    },
-  });
+/** The engine owns the in-flight media byte budget; a binary read reserves from it. */
+function downloadFile(path, asBinary = false, provider = getProvider()) {
+  return provider.read(path, { binary: asBinary, reserve: acquireMediaBudget });
 }
 
 // ─── What one sync pass may do (DESIGN §5.4, §5.5) ────────────────────────────
@@ -1360,7 +448,7 @@ function passRules(shared) {
  * @param {Object} note
  * @param {{rules?: PassRules}} [options]
  */
-async function syncNoteMedia(note, { rules = OWN_TREE_RULES } = {}) {
+async function syncNoteMedia(note, { rules = OWN_TREE_RULES, provider = getProvider() } = {}) {
   // When the note is locally encrypted, media is stored as an encrypted blob —
   // media files were already uploaded when the note was last synced unencrypted,
   // and the encrypted payload references them by fileId inside the blob.
@@ -1377,18 +465,18 @@ async function syncNoteMedia(note, { rules = OWN_TREE_RULES } = {}) {
   // them from here would mean writing outside what the share granted.
   if (rules.repairTree) {
     if (note.notebookId) {
-      await createFolder(getNotebookFolder(note.notebookId));
-      await createFolder(getNotebookNotesFolder(note.notebookId));
+      await createFolder(getNotebookFolder(note.notebookId), provider);
+      await createFolder(getNotebookNotesFolder(note.notebookId), provider);
     } else {
-      await createFolder(`${ROOT_FOLDER}/quickNotes`);
+      await createFolder(`${ROOT_FOLDER}/quickNotes`, provider);
     }
   }
-  await createFolder(mediaFolder);
+  await createFolder(mediaFolder, provider);
 
   // Get list of existing files on server to avoid unnecessary uploads
   let remoteFiles = [];
   try {
-    remoteFiles = await listFiles(mediaFolder);
+    remoteFiles = await listFilesWith(provider, mediaFolder);
   } catch (_e) {
     // Ignore error if folder is empty/new
   }
@@ -1417,24 +505,22 @@ async function syncNoteMedia(note, { rules = OWN_TREE_RULES } = {}) {
     }
   }
 
+  // Only the name decides whether a file is uploaded, and the name needs only the stored
+  // MIME type: the content is read (and with local encryption decrypted) later, one file
+  // at a time under the media budget, and only for a file the server does not have.
   for (const item of itemsToSync) {
     const fileId = item.fileId;
     if (!fileId) continue;
 
-    // Get file from local storage
-    const blob = await getFile(fileId);
-    if (!blob) {
+    const info = await getFileInfo(fileId);
+    if (!info) {
       console.warn(`[Sync] Local file not found for media item ${item.id} (fileId: ${fileId})`);
       continue;
     }
 
-    // Determine filename
-    const ext = extFromMime(blob.type);
-    const filename = `${fileId}${ext}`;
-
-    // Queue upload if not exists on server
+    const filename = `${fileId}${extFromMime(info.type)}`;
     if (!remoteNames.has(filename)) {
-      uploadTasks.push({ filename, blob, path: `${mediaFolder}/${filename}` });
+      uploadTasks.push({ fileId, filename, size: info.size, path: `${mediaFolder}/${filename}` });
     }
   }
 
@@ -1445,13 +531,33 @@ async function syncNoteMedia(note, { rules = OWN_TREE_RULES } = {}) {
       uploadTasks,
       MEDIA_UPLOAD_CONCURRENCY,
       async (task) => {
+        // The plain file, plus its encrypted copy for an encrypted provider
+        const budgetCost = (provider.encrypted ? 2 : 1) * (task.size ?? 0);
+        const release = await acquireMediaBudget(budgetCost);
+        let blob = null;
         try {
+          try {
+            blob = await getFile(task.fileId);
+          } catch (error) {
+            // Encrypted with another key, or damaged: it can never be uploaded from here,
+            // and must not hold up the rest of the note (a locked app still throws)
+            if (!isUnreadableFileError(error)) throw error;
+            console.warn(`[Sync] Skipping unreadable local file ${task.filename}`);
+            return { success: true, filename: task.filename, skipped: true };
+          }
+          if (!blob) {
+            console.warn(`[Sync] Local file ${task.filename} disappeared before its upload`);
+            return { success: true, filename: task.filename, skipped: true };
+          }
           console.log(`[Sync] Uploading media file: ${task.filename}`);
-          await uploadFile(task.path, task.blob);
+          await uploadFile(task.path, blob, null, null, { provider });
           return { success: true, filename: task.filename };
         } catch (error) {
           console.error(`[Sync] Failed to upload media file ${task.filename}:`, error);
           return { success: false, filename: task.filename, error };
+        } finally {
+          blob = null;
+          release();
         }
       },
     );
@@ -1466,7 +572,7 @@ async function syncNoteMedia(note, { rules = OWN_TREE_RULES } = {}) {
  * Deletes files in the media folder that are no longer referenced by the note
  * @param {Object} note - Note with media array and deletedMedia array
  */
-async function cleanupOrphanedMedia(note) {
+async function cleanupOrphanedMedia(note, provider = getProvider()) {
   // Cannot determine which media is orphaned when fields are encrypted blobs.
   if (note.media !== undefined && !Array.isArray(note.media)) return;
   const mediaFolder = getNoteMediaFolder(note.id, note.notebookId);
@@ -1474,7 +580,7 @@ async function cleanupOrphanedMedia(note) {
   // Get list of files currently on server
   let remoteFiles = [];
   try {
-    remoteFiles = await listFiles(mediaFolder);
+    remoteFiles = await listFilesWith(provider, mediaFolder);
   } catch (_e) {
     // Folder doesn't exist, nothing to clean up
     return;
@@ -1513,7 +619,7 @@ async function cleanupOrphanedMedia(note) {
     );
     for (const file of orphanedFiles) {
       try {
-        await deleteFile(`${mediaFolder}/${file.name}`);
+        await deleteFile(`${mediaFolder}/${file.name}`, provider);
         console.log(`[Sync] Deleted orphaned media file: ${file.name}`);
       } catch (error) {
         console.warn(`[Sync] Failed to delete orphaned media file ${file.name}:`, error);
@@ -1527,7 +633,7 @@ async function cleanupOrphanedMedia(note) {
  * Returns a Set of fileIds that were expected but not found on the server,
  * so callers can mark the note for re-upload (self-healing).
  */
-async function downloadNoteMedia(note, preloadedRemoteFiles = null) {
+async function downloadNoteMedia(note, preloadedRemoteFiles = null, provider = getProvider()) {
   if (note.media !== undefined && !Array.isArray(note.media)) {
     console.warn(
       `[Sync] Media check skipped for note ${note.id}: media is not an array (${typeof note.media}) — still encrypted?`,
@@ -1588,7 +694,7 @@ async function downloadNoteMedia(note, preloadedRemoteFiles = null) {
     // we list the folder once to find the matching file.
     if (!remoteFiles) {
       try {
-        remoteFiles = await listFiles(mediaFolder);
+        remoteFiles = await listFilesWith(provider, mediaFolder);
       } catch (e) {
         console.warn(`[Sync] Failed to list media folder ${mediaFolder}:`, e);
         return missingOnServer; // Stop if folder doesn't exist
@@ -1603,6 +709,7 @@ async function downloadNoteMedia(note, preloadedRemoteFiles = null) {
       const { content, releaseBudget } = await downloadFile(
         `${mediaFolder}/${remoteFile.name}`,
         true,
+        provider,
       );
 
       try {
@@ -1630,178 +737,17 @@ async function downloadNoteMedia(note, preloadedRemoteFiles = null) {
   return missingOnServer;
 }
 
-/**
- * The shared notebook's root folder is gone or no longer readable (404/403): the
- * share was revoked, the owner deleted the notebook, or the mount moved. Nothing
- * may be classified, uploaded or healed when this happens.
- */
-export class SharedRootMissingError extends Error {
-  constructor(path, status) {
-    super(`Shared notebook root ${path} is not available (${status})`);
-    this.name = "SharedRootMissingError";
-    this.path = path;
-    this.status = status;
-  }
+function fetchRemoteState(rootPath = ROOT_FOLDER, options = {}, provider = getProvider()) {
+  return provider.listTree(rootPath, options);
 }
 
-/**
- * Fetch the state of all files below `rootPath` (PROPFIND Depth: infinity)
- * Returns a flat list of all files with their ETags and modification times.
- *
- * @param {string} [rootPath] - ROOT_FOLDER for the own tree, or a shared notebook's base
- * @param {object} [options]
- * @param {boolean} [options.requireRoot] - a missing root throws SharedRootMissingError
- *   instead of reading as an empty tree (shared roots must never read as "empty")
- */
-async function fetchRemoteState(rootPath = ROOT_FOLDER, { requireRoot = false } = {}) {
-  const { authHeader, fileUrl } = await getDavAccount();
-
-  const ownTree = rootPath === ROOT_FOLDER;
-  const response = await _fetch(fileUrl(rootPath), {
-    method: "PROPFIND",
-    headers: {
-      Authorization: authHeader,
-      Depth: "infinity", // Get everything recursively
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-      ...ownerBody(ownTree).headers,
-    },
-    body: ownerBody(ownTree).body,
-  });
-
-  if (response.status === 404) {
-    if (requireRoot) throw new SharedRootMissingError(rootPath, 404);
-    return []; // Root folder doesn't exist
-  }
-
-  // Stock Nextcloud ships with `dav.propfind.depth_infinity` disabled and answers
-  // Depth: infinity with 400 — fall back to walking the tree with Depth: 1.
-  if (response.status === 400 || response.status === 403 || response.status === 501) {
-    console.warn(
-      `[Sync] PROPFIND Depth: infinity rejected (${response.status}) — falling back to per-folder listing`,
-    );
-    return rootPath === ROOT_FOLDER
-      ? fetchRemoteStateShallow()
-      : walkNotebookRoot(rootPath, { requireRoot });
-  }
-
-  if (!response.ok) {
-    throw new Error(`Failed to fetch remote state: ${response.status} ${response.statusText}`);
-  }
-
-  const text = await response.text();
-  const allItems = parseWebDAVResponse(text, false); // false = don't include collections (folders)
-
-  // Strip the DAV files prefix (whatever case the server reports the uid in) and
-  // keep only what lies inside the root, compared by whole path segments.
-  const items = allItems
-    .map((item) => ({
-      ...item,
-      path: davHrefToPath(item.href), // e.g. /NoteBerg/notebooks/...
-    }))
-    .filter((item) => isPathWithin(item.path, rootPath));
-  return ownTree ? await excludeForeign(items) : items;
+function listFilesWith(provider, path, options = {}) {
+  return provider.list(path, options);
 }
 
-/**
- * Ask which user owns each item. Only needed (and only sent) for the own tree
- * once sharing is on: anything below /NoteBerg that belongs to someone else is a
- * share mounted there, not this user's data.
- */
-function ownerBody(ownTree) {
-  return isForeignGuardActive() && ownTree
-    ? { headers: { "Content-Type": "application/xml" }, body: OWNER_PROPFIND_BODY }
-    : { headers: {}, body: undefined };
-}
-
-/** Items of the own tree that belong to another user (shares mounted inside it) are not ours to sync. */
-async function excludeForeign(items) {
-  if (!isForeignGuardActive()) return items;
-  // Only a confirmed ID may declare items foreign: a guessed one that is wrong
-  // would declare the whole own tree someone else's
-  const { uid: currentUid, confirmed } = await getCurrentUserIdentity();
-  const uid = confirmed ? currentUid.toLowerCase() : null;
-  return items.filter((item) => !item.ownerId || !uid || item.ownerId.toLowerCase() === uid);
-}
-
-/**
- * List one notebook folder with Depth: 1 requests: its own files and its notes.
- * Media folders are intentionally NOT walked (see fetchRemoteStateShallow).
- * @param {string} base - the notebook folder, under the own tree or a shared mount
- */
-async function walkNotebookRoot(base, { requireRoot = false } = {}) {
-  const items = [];
-  const addFiles = (folder, files) => {
-    for (const f of files) items.push({ ...f, path: `${folder}/${f.name}` });
-  };
-  addFiles(base, await listFiles(base, { requireRoot }));
-  addFiles(`${base}/notes`, await listFiles(`${base}/notes`));
-  return items;
-}
-
-/**
- * Fallback for servers that reject PROPFIND Depth: infinity.
- * Walks the known folder layout with Depth: 1 requests:
- *   /NoteBerg/notebooks            → global tombstone + notebook folders
- *   /NoteBerg/notebooks/{id}       → _notebook.json, _tombstones.json
- *   /NoteBerg/notebooks/{id}/notes → note JSONs
- *   /NoteBerg/quickNotes           → quick note JSONs + tombstone
- * Media folders are intentionally NOT walked — downloadNoteMedia lists them on
- * demand for notes that are missing binaries. The only degradation is that the
- * missing-media check for *unchanged* notes is skipped in this mode.
- */
-async function fetchRemoteStateShallow() {
-  const items = [];
-  const addFiles = (folder, files) => {
-    for (const f of files) {
-      items.push({ ...f, path: `${folder}/${f.name}` });
-    }
-  };
-
-  const notebooksFolder = `${ROOT_FOLDER}/notebooks`;
-  addFiles(notebooksFolder, await listFiles(notebooksFolder));
-
-  const notebookFolders = await listFolders(notebooksFolder);
-  await runInBatches(notebookFolders, 5, async (nb) => {
-    items.push(...(await walkNotebookRoot(`${notebooksFolder}/${nb.name}`)));
-  });
-
-  const quickNotesFolder = `${ROOT_FOLDER}/quickNotes`;
-  addFiles(quickNotesFolder, await listFiles(quickNotesFolder));
-
-  return excludeForeign(items);
-}
-
-/**
- * List files in a folder using WebDAV PROPFIND
- */
-export async function listFiles(path, { requireRoot = false } = {}) {
-  const { authHeader, fileUrl } = await getDavAccount();
-
-  const owned = ownerBody(isPathWithin(path, ROOT_FOLDER));
-  const response = await _fetch(fileUrl(path), {
-    method: "PROPFIND",
-    headers: {
-      Authorization: authHeader,
-      Depth: "1",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-      ...owned.headers,
-    },
-    body: owned.body,
-  });
-
-  if (response.status === 404 || (requireRoot && response.status === 403)) {
-    if (requireRoot) throw new SharedRootMissingError(path, response.status);
-    return []; // Folder doesn't exist
-  }
-
-  if (!response.ok) {
-    throw new Error(`Failed to list files: ${response.status} ${response.statusText}`);
-  }
-
-  const text = await response.text();
-  return parseWebDAVResponse(text, false); // false = don't include collections (folders)
+/** List the files of one folder. */
+export function listFiles(path, options = {}) {
+  return listFilesWith(getProvider(), path, options);
 }
 
 // ─── The open note, on its own (liveNoteSync.js) ─────────────────────────────
@@ -1809,39 +755,9 @@ export async function listFiles(path, { requireRoot = false } = {}) {
 // its requests. The main thread only moves strings; parsing, merging and saving
 // happen in the storage worker (review P4, 4.3).
 
-/**
- * The etag of one file on the server (a Depth:0 PROPFIND), or null when it is not there.
- * @param {string} path
- * @returns {Promise<string|null>}
- */
-export async function remoteFileEtag(path) {
-  const { authHeader, fileUrl } = await getDavAccount();
-  const response = await _fetch(fileUrl(path), {
-    method: "PROPFIND",
-    headers: {
-      Authorization: authHeader,
-      Depth: "0",
-      "Content-Type": "application/xml",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-    },
-    body: `<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>`,
-  });
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`Failed to look at ${path}: ${response.status}`);
-  const xml = await response.text();
-  const raw = xml.match(/<(?:[\w-]+:)?getetag[^>]*>([^<]*)</i)?.[1];
-  if (!raw) {
-    console.warn(
-      `[LiveSync] No etag in the answer for ${path}: ${response.status} ${xml.slice(0, 300)}`,
-    );
-  }
-  return raw
-    ? raw
-        .replace(/&quot;/g, "")
-        .replace(/"/g, "")
-        .trim() || null
-    : null;
+/** The etag of one file on the server, or null when it is not there. */
+export function remoteFileEtag(path) {
+  return getProvider().etagOf(path);
 }
 
 /** A note file's text as stored on the server, with its etag; content null when it is not there. */
@@ -1865,14 +781,15 @@ export function uploadNoteText(path, body, modified, ifMatch) {
  * @returns {Promise<boolean>} true if at least one remote note etag differs from local
  */
 export async function hasRemoteChanges(notebookId, localNotes) {
-  if (!(await isAuthenticated())) return false;
+  const provider = getProvider();
+  if (!(await isAuthenticated(provider))) return false;
   // Nothing left to look at, and asking would fail (and warn) on every live check
   if (notebookId && isShareEnded(notebookId)) return false;
 
   try {
     const folder = notebookId ? getNotebookNotesFolder(notebookId) : `${ROOT_FOLDER}/quickNotes`;
 
-    const remoteFiles = await listFiles(folder);
+    const remoteFiles = await listFilesWith(provider, folder);
     const localEtagMap = new Map(localNotes.map((n) => [n.id, n.lastSyncedEtag]));
 
     for (const file of remoteFiles) {
@@ -1888,127 +805,13 @@ export async function hasRemoteChanges(notebookId, localNotes) {
   }
 }
 
-/**
- * List folders in a folder using WebDAV PROPFIND
- */
-export async function listFolders(path) {
-  const { authHeader, fileUrl } = await getDavAccount();
-
-  const owned = ownerBody(isPathWithin(path, ROOT_FOLDER));
-  const response = await _fetch(fileUrl(path), {
-    method: "PROPFIND",
-    headers: {
-      Authorization: authHeader,
-      Depth: "1",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-      ...owned.headers,
-    },
-    body: owned.body,
-  });
-
-  if (response.status === 404) {
-    return []; // Folder doesn't exist
-  }
-
-  if (!response.ok) {
-    throw new Error(`Failed to list folders: ${response.status} ${response.statusText}`);
-  }
-
-  const text = await response.text();
-  const allItems = parseWebDAVResponse(text, true); // true = include collections
-
-  // Filter to only return collections (folders)
-  return allItems.filter((item) => item.isCollection);
+/** List the folders of one folder. */
+export function listFolders(path) {
+  return getProvider().listFolders(path);
 }
 
-/**
- * Extract the text content of the first occurrence of a namespaced XML tag
- * within a string block. Works without DOMParser (safe in Web Workers).
- */
-function xmlText(block, localName) {
-  // Match both namespace-prefixed (d:tag, D:tag) and unprefixed variants
-  const re = new RegExp(`<[^:>]*:?${localName}[^>]*>([\\s\\S]*?)<\\/[^:>]*:?${localName}>`, "i");
-  return block.match(re)?.[1]?.trim() ?? null;
-}
-
-/**
- * Parse WebDAV XML response without DOMParser (compatible with Web Workers).
- * Splits on <d:response> blocks and extracts the fields we need via lightweight regex.
- */
-function parseWebDAVResponse(rawXml, includeCollections = false) {
-  const files = [];
-
-  // Split into per-resource blocks. Handle both prefixed (d:response) and unprefixed.
-  const responseBlocks = rawXml.split(/<\/?[^:>]*:?response>/i).filter((_, i) => i % 2 === 1);
-
-  for (let i = 0; i < responseBlocks.length; i++) {
-    const block = responseBlocks[i];
-
-    const href = xmlText(block, "href");
-    if (!href) continue;
-
-    const resourceTypeBlock =
-      block.match(/<[^:>]*:?resourcetype[^>]*>([\s\S]*?)<\/[^:>]*:?resourcetype>/i)?.[1] ?? "";
-    const isCollection = /<[^:>]*:?collection[^>]*\/?>/i.test(resourceTypeBlock);
-    const lastModified = xmlText(block, "getlastmodified");
-    const etag = xmlText(block, "getetag");
-    // Only present when the request asked for it (see ownerBody)
-    const ownerId = xmlText(block, "owner-id");
-
-    // Extract filename/foldername from href
-    const name = decodeURIComponent(
-      href
-        .split("/")
-        .filter((p) => p)
-        .pop(),
-    );
-
-    // Skip if it's a collection and we don't want collections
-    if (isCollection && !includeCollections) {
-      continue;
-    }
-
-    // Skip the parent directory (empty name or just the path itself)
-    if (!name || (href.endsWith("/") && i === 0)) {
-      continue;
-    }
-
-    files.push({
-      name,
-      href,
-      isCollection,
-      lastModified: lastModified ? new Date(lastModified).getTime() : null,
-      etag: etag?.replace(/&quot;/g, "").replace(/"/g, ""),
-      ownerId,
-    });
-  }
-
-  return files;
-}
-
-/**
- * Delete a file from Nextcloud using WebDAV
- */
-async function deleteFile(path) {
-  const { authHeader, fileUrl } = await getDavAccount();
-
-  const response = await _fetch(fileUrl(path), {
-    method: "DELETE",
-    headers: {
-      Authorization: authHeader,
-    },
-  });
-
-  if (response.status === 404) {
-    return true; // File doesn't exist, consider it deleted
-  }
-
-  if (!response.ok && response.status !== 204) {
-    throw new Error(`Failed to delete file: ${response.status} ${response.statusText}`);
-  }
-
-  return true;
+function deleteFile(path, provider = getProvider()) {
+  return provider.remove(path);
 }
 
 /**
@@ -2022,16 +825,17 @@ async function deleteFile(path) {
  * @param {string} tombstonePath
  * @param {Function} mutate - (tombstone) => void, applied to the freshly-read tombstone
  */
-async function updateRemoteTombstone(tombstonePath, mutate) {
+async function updateRemoteTombstone(tombstonePath, mutate, provider = getProvider()) {
   const MAX_ATTEMPTS = 3;
   for (let attempt = 1; ; attempt++) {
-    const { content, etag } = await downloadFile(tombstonePath);
+    const { content, etag } = await downloadFile(tombstonePath, false, provider);
     const tombstone = content ? JSON.parse(content) : createEmptyTombstone();
     mutate(tombstone);
     cleanupOldTombstones(tombstone);
     try {
       await uploadFile(tombstonePath, JSON.stringify(tombstone, null, 2), null, etag, {
         requireAbsent: !etag,
+        provider,
       });
       return;
     } catch (e) {
@@ -2051,7 +855,7 @@ async function updateRemoteTombstone(tombstonePath, mutate) {
  */
 async function purgeRemoteItems(
   items,
-  { deleteRemote, tombstonePath, addTombstone, cleanupLocal },
+  { deleteRemote, tombstonePath, addTombstone, cleanupLocal, provider = getProvider() },
 ) {
   const deleteResults = await runInBatches(items, 5, async (item) => {
     try {
@@ -2065,9 +869,13 @@ async function purgeRemoteItems(
 
   const succeeded = deleteResults.filter((r) => r.success);
   if (succeeded.length > 0) {
-    await updateRemoteTombstone(tombstonePath, (tombstone) => {
-      for (const r of succeeded) addTombstone(tombstone, r.id);
-    });
+    await updateRemoteTombstone(
+      tombstonePath,
+      (tombstone) => {
+        for (const r of succeeded) addTombstone(tombstone, r.id);
+      },
+      provider,
+    );
     for (const r of succeeded) await cleanupLocal(r.id);
   }
   return deleteResults;
@@ -2102,10 +910,10 @@ async function aggregateSyncResults(batchResults) {
 /**
  * Ensure all required folders for hierarchical structure exist
  */
-async function ensureHierarchicalStructure() {
+async function ensureHierarchicalStructure(provider = getProvider()) {
   const folders = getAllRequiredFolders();
   for (const folder of folders) {
-    await createFolder(folder);
+    await createFolder(folder, provider);
   }
 }
 
@@ -2114,13 +922,14 @@ async function ensureHierarchicalStructure() {
  * @param {Array} notebooks
  * @param {{rules?: PassRules}} [options] - what the pass may do (a share: no folders, no purges)
  */
-export async function syncNotebooks(notebooks, { rules = OWN_TREE_RULES } = {}) {
-  if (!(await isAuthenticated())) {
-    throw new Error("Not authenticated with Nextcloud");
-  }
+export async function syncNotebooks(
+  notebooks,
+  { rules = OWN_TREE_RULES, provider = getProvider() } = {},
+) {
+  await requireAuthenticated(provider);
 
   // Ensure hierarchical folder structure exists
-  if (rules.repairTree) await ensureHierarchicalStructure();
+  if (rules.repairTree) await ensureHierarchicalStructure(provider);
 
   // Separate purged notebooks from active ones
   const purgedNotebooks = rules.deleteRemote ? notebooks.filter((n) => n.purged) : [];
@@ -2133,7 +942,7 @@ export async function syncNotebooks(notebooks, { rules = OWN_TREE_RULES } = {}) 
         ...(await purgeRemoteItems(purgedNotebooks, {
           deleteRemote: (nb) => {
             console.log(`[Sync] Deleting remote notebook ${nb.id}`);
-            return deleteRemoteNotebook(nb.id);
+            return deleteRemoteNotebook(nb.id, provider);
           },
           tombstonePath: getGlobalNotebookTombstonePath(),
           addTombstone: addNotebookTombstone,
@@ -2141,6 +950,7 @@ export async function syncNotebooks(notebooks, { rules = OWN_TREE_RULES } = {}) 
             await permanentlyDeleteNotesInNotebook(id);
             await permanentlyDeleteNotebook(id);
           },
+          provider,
         })),
       );
     } catch (error) {
@@ -2150,39 +960,45 @@ export async function syncNotebooks(notebooks, { rules = OWN_TREE_RULES } = {}) 
 
   const CONCURRENCY = 5;
 
-  const uploadResults = await runInBatches(activeNotebooks, CONCURRENCY, async (notebook) => {
-    try {
-      if (rules.repairTree) {
-        // Create notebook folder
-        await createFolder(getNotebookFolder(notebook.id));
+  const uploadResults = await runInBatches(
+    activeNotebooks,
+    CONCURRENCY,
+    async (notebook) => {
+      try {
+        if (rules.repairTree) {
+          // Create notebook folder
+          await createFolder(getNotebookFolder(notebook.id), provider);
 
-        // Create notes subfolder
-        await createFolder(getNotebookNotesFolder(notebook.id));
+          // Create notes subfolder
+          await createFolder(getNotebookNotesFolder(notebook.id), provider);
+        }
+
+        // Upload notebook metadata
+        const path = getNotebookPath(notebook.id);
+        const syncedNotebook = {
+          // Sharing fields describe this user's relationship to the notebook; the
+          // file is the notebook's, shared with every collaborator
+          ...stripLocalFields(notebook),
+          synced: true,
+          // Keep original modified timestamp to preserve history
+        };
+        const content = JSON.stringify(syncedNotebook, null, 2);
+
+        const etag = await uploadFile(
+          path,
+          content,
+          syncedNotebook.modified,
+          notebook.lastSyncedEtag,
+          { provider },
+        );
+        return { success: true, id: notebook.id, etag };
+      } catch (error) {
+        console.error(`Failed to sync notebook ${notebook.id}:`, error);
+        return { success: false, id: notebook.id, error: error.message };
       }
-
-      // Upload notebook metadata
-      const path = getNotebookPath(notebook.id);
-      const syncedNotebook = {
-        // Sharing fields describe this user's relationship to the notebook; the
-        // file is the notebook's, shared with every collaborator
-        ...stripLocalFields(notebook),
-        synced: true,
-        // Keep original modified timestamp to preserve history
-      };
-      const content = JSON.stringify(syncedNotebook, null, 2);
-
-      const etag = await uploadFile(
-        path,
-        content,
-        syncedNotebook.modified,
-        notebook.lastSyncedEtag,
-      );
-      return { success: true, id: notebook.id, etag };
-    } catch (error) {
-      console.error(`Failed to sync notebook ${notebook.id}:`, error);
-      return { success: false, id: notebook.id, error: error.message };
-    }
-  });
+    },
+    tickSyncProgress,
+  );
 
   return aggregateSyncResults([...purgedResults, ...uploadResults]);
 }
@@ -2194,13 +1010,11 @@ export async function syncNotebooks(notebooks, { rules = OWN_TREE_RULES } = {}) 
  *   inside what it grants: no folders outside the media folder are created, and
  *   nothing is deleted (no purges, no moves, no orphaned-media cleanup).
  */
-export async function syncNotes(notes, { rules = OWN_TREE_RULES } = {}) {
-  if (!(await isAuthenticated())) {
-    throw new Error("Not authenticated with Nextcloud");
-  }
+export async function syncNotes(notes, { rules = OWN_TREE_RULES, provider = getProvider() } = {}) {
+  await requireAuthenticated(provider);
 
   // Ensure hierarchical folder structure exists
-  if (rules.repairTree) await ensureHierarchicalStructure();
+  if (rules.repairTree) await ensureHierarchicalStructure(provider);
 
   // Separate purged notes from active notes
   const purgedNotes = rules.deleteRemote ? notes.filter((n) => n.purged) : [];
@@ -2227,9 +1041,11 @@ export async function syncNotes(notes, { rules = OWN_TREE_RULES } = {}) {
         purgedResults.push(
           ...(await purgeRemoteItems(groupNotes, {
             deleteRemote: async (note) => {
-              await deleteFile(getNotePath(note.id, note.notebookId));
+              await deleteFile(getNotePath(note.id, note.notebookId), provider);
               // Ignore if media folder doesn't exist
-              await deleteFile(getNoteMediaFolder(note.id, note.notebookId)).catch(() => {});
+              await deleteFile(getNoteMediaFolder(note.id, note.notebookId), provider).catch(
+                () => {},
+              );
             },
             tombstonePath,
             addTombstone: addNoteTombstone,
@@ -2237,6 +1053,7 @@ export async function syncNotes(notes, { rules = OWN_TREE_RULES } = {}) {
               await permanentlyDeleteNote(id);
               console.log(`[Sync] Purged note ${id} completely`);
             },
+            provider,
           })),
         );
       } catch (error) {
@@ -2281,19 +1098,23 @@ export async function syncNotes(notes, { rules = OWN_TREE_RULES } = {}) {
       await runInBatches(groupNotes, CONCURRENCY, async (note) => {
         const oldNotePath = getNotePath(note.id, oldNotebookId);
         const oldMediaFolder = getNoteMediaFolder(note.id, oldNotebookId);
-        await deleteFile(oldNotePath).catch(() => {});
-        await deleteFile(oldMediaFolder).catch(() => {});
+        await deleteFile(oldNotePath, provider).catch(() => {});
+        await deleteFile(oldMediaFolder, provider).catch(() => {});
       });
 
       // Write tombstone once for the whole group. If this fails the move still
       // completes (note uploads to its new location); only the old-location
       // cleanup marker is missing, so log and continue rather than abort the sync.
       try {
-        await updateRemoteTombstone(tombstonePath, (tombstone) => {
-          for (const note of groupNotes) {
-            addNoteTombstone(tombstone, note.id);
-          }
-        });
+        await updateRemoteTombstone(
+          tombstonePath,
+          (tombstone) => {
+            for (const note of groupNotes) {
+              addNoteTombstone(tombstone, note.id);
+            }
+          },
+          provider,
+        );
       } catch (e) {
         console.error(`[Sync] Failed to write move tombstone ${tombstonePath}:`, e);
       }
@@ -2304,80 +1125,86 @@ export async function syncNotes(notes, { rules = OWN_TREE_RULES } = {}) {
     }
   }
 
-  const uploader = await getCurrentUserId();
-  const uploadResults = await runInBatches(activeNotes, CONCURRENCY, async (note) => {
-    try {
-      // Get the correct path based on whether note is in a notebook or is a quick note
-      const path = getNotePath(note.id, note.notebookId);
+  const uploader = await getCurrentUserId(provider);
+  const uploadResults = await runInBatches(
+    activeNotes,
+    CONCURRENCY,
+    async (note) => {
+      try {
+        // Get the correct path based on whether note is in a notebook or is a quick note
+        const path = getNotePath(note.id, note.notebookId);
 
-      // Log id/path only — never the title (note content must not leak to logs).
-      console.log(`Uploading note ${note.id} to ${path}`);
+        // Log id/path only — never the title (note content must not leak to logs).
+        console.log(`Uploading note ${note.id} to ${path}`);
 
-      const syncedNote = {
-        ...note,
-        synced: true,
-        // Keep original modified timestamp to preserve history
-      };
+        const syncedNote = {
+          ...note,
+          synced: true,
+          // Keep original modified timestamp to preserve history
+        };
 
-      // Decrypt local encryption before syncing media — syncNoteMedia needs a plain media array.
-      // decryptNoteFields is a no-op when note.encrypted is falsy.
-      const decrypted = await decryptNoteFields(syncedNote);
-      let decryptedNote = decrypted.note;
-      if (decrypted.failed.length > 0) {
-        decryptedNote = await fillUndecryptableFieldsFromServer(
-          decryptedNote,
-          decrypted.failed,
-          path,
-        );
-        if (!decryptedNote) {
-          return { success: false, id: note.id, error: "server copy unavailable" };
+        // Decrypt local encryption before syncing media — syncNoteMedia needs a plain media array.
+        // decryptNoteFields is a no-op when note.encrypted is falsy.
+        const decrypted = await decryptNoteFields(syncedNote);
+        let decryptedNote = decrypted.note;
+        if (decrypted.failed.length > 0) {
+          decryptedNote = await fillUndecryptableFieldsFromServer(
+            decryptedNote,
+            decrypted.failed,
+            path,
+            provider,
+          );
+          if (!decryptedNote) {
+            return { success: false, id: note.id, error: "server copy unavailable" };
+          }
+          // Heal the local copy too: saveNote re-encrypts the recovered fields
+          // with the current key, so the next sync decrypts cleanly. modified is
+          // kept, so updateNoteEtag still marks the note synced after the upload.
+          await saveNote({ ...decryptedNote, synced: false });
         }
-        // Heal the local copy too: saveNote re-encrypts the recovered fields
-        // with the current key, so the next sync decrypts cleanly. modified is
-        // kept, so updateNoteEtag still marks the note synced after the upload.
-        await saveNote({ ...decryptedNote, synced: false });
+
+        // Sync media files (upload binaries) — must use decrypted media array.
+        // If any binary fails to upload, skip the note JSON so synced stays false
+        // and the next sync cycle retries (prevents NC from having a note JSON that
+        // references media files that don't exist on the server yet).
+        const mediaOk = await syncNoteMedia(decryptedNote, { rules, provider });
+        if (!mediaOk) {
+          console.warn(`[Sync] Skipping JSON upload for note ${note.id} — media upload incomplete`);
+          return { success: false, id: note.id, error: "media upload incomplete" };
+        }
+
+        // Clean up orphaned media files (deleted from note but still on server).
+        // Needs DELETE, which a share never grants: the owner's client does it.
+        if (rules.deleteRemote) await cleanupOrphanedMedia(decryptedNote, provider);
+
+        // Strip internal sync tracking fields before uploading.
+        // decryptedNote is already plain — Nextcloud always receives readable JSON.
+        // Attribution for the other side's merge hint (note-level, see DESIGN §10.3 F)
+        const uploaded = noteForUpload(decryptedNote, uploader);
+
+        // Prepare content
+        const content = JSON.stringify(uploaded, null, 2);
+
+        // For moved notes, the file at the new path is new — there is no existing etag to match.
+        // Passing null omits the If-Match header and avoids a guaranteed 412.
+        const uploadEtag = note.previousNotebookId !== undefined ? null : note.lastSyncedEtag;
+        const etag = await uploadFile(path, content, syncedNote.modified, uploadEtag, { provider });
+        console.log(`Successfully uploaded note ${note.id}`);
+
+        return {
+          success: true,
+          id: note.id,
+          etag,
+          baseContent: typeof uploaded.content === "string" ? uploaded.content : undefined,
+          hadPreviousLocation: note.previousNotebookId !== undefined,
+        };
+      } catch (error) {
+        console.error(`Failed to sync note ${note.id}:`, error);
+        return { success: false, id: note.id, error: error.message };
       }
-
-      // Sync media files (upload binaries) — must use decrypted media array.
-      // If any binary fails to upload, skip the note JSON so synced stays false
-      // and the next sync cycle retries (prevents NC from having a note JSON that
-      // references media files that don't exist on the server yet).
-      const mediaOk = await syncNoteMedia(decryptedNote, { rules });
-      if (!mediaOk) {
-        console.warn(`[Sync] Skipping JSON upload for note ${note.id} — media upload incomplete`);
-        return { success: false, id: note.id, error: "media upload incomplete" };
-      }
-
-      // Clean up orphaned media files (deleted from note but still on server).
-      // Needs DELETE, which a share never grants: the owner's client does it.
-      if (rules.deleteRemote) await cleanupOrphanedMedia(decryptedNote);
-
-      // Strip internal sync tracking fields before uploading.
-      // decryptedNote is already plain — Nextcloud always receives readable JSON.
-      // Attribution for the other side's merge hint (note-level, see DESIGN §10.3 F)
-      const uploaded = noteForUpload(decryptedNote, uploader);
-
-      // Prepare content
-      const content = JSON.stringify(uploaded, null, 2);
-
-      // For moved notes, the file at the new path is new — there is no existing etag to match.
-      // Passing null omits the If-Match header and avoids a guaranteed 412.
-      const uploadEtag = note.previousNotebookId !== undefined ? null : note.lastSyncedEtag;
-      const etag = await uploadFile(path, content, syncedNote.modified, uploadEtag);
-      console.log(`Successfully uploaded note ${note.id}`);
-
-      return {
-        success: true,
-        id: note.id,
-        etag,
-        baseContent: typeof uploaded.content === "string" ? uploaded.content : undefined,
-        hadPreviousLocation: note.previousNotebookId !== undefined,
-      };
-    } catch (error) {
-      console.error(`Failed to sync note ${note.id}:`, error);
-      return { success: false, id: note.id, error: error.message };
-    }
-  });
+    },
+    tickSyncProgress,
+  );
 
   return aggregateSyncResults([...purgedResults, ...uploadResults]);
 }
@@ -2396,11 +1223,9 @@ export async function syncNotes(notes, { rules = OWN_TREE_RULES } = {}) {
 export async function downloadAllData(
   localNotebooks = [],
   localNotes = [],
-  { shared = null } = {},
+  { shared = null, provider = getProvider() } = {},
 ) {
-  if (!(await isAuthenticated())) {
-    throw new Error("Not authenticated with Nextcloud");
-  }
+  await requireAuthenticated(provider);
 
   console.log("[Sync] Fetching remote state...");
 
@@ -2414,7 +1239,7 @@ export async function downloadAllData(
 
   // Step 1: Fetch all remote files in one request
   const root = shared ? getNotebookFolder(shared.notebookId) : ROOT_FOLDER;
-  const remoteFiles = await fetchRemoteState(root, { requireRoot: Boolean(shared) });
+  const remoteFiles = await fetchRemoteState(root, { requireRoot: Boolean(shared) }, provider);
   // A shared root holds exactly one notebook, so its files are read relative to it
   const parse = shared
     ? (path) => parseNotebookRelativePath(path.slice(root.length + 1), shared.notebookId)
@@ -2520,25 +1345,32 @@ export async function downloadAllData(
   // Step 3: Download changed items in parallel batches
   const CONCURRENCY = 5;
 
+  startSyncPhase("downloading", notebooksToDownload.length + notesToDownload.length);
+
   // Download Notebooks
-  const downloadedNotebooks = await runInBatches(notebooksToDownload, CONCURRENCY, async (item) => {
-    try {
-      const { content } = await downloadFile(item.path);
-      if (content) {
-        const notebook = JSON.parse(content);
-        // The owner controls this file; it must describe the notebook it is registered as
-        if (shared && notebook.id !== shared.notebookId) {
-          console.warn(`[Sync] Ignoring shared notebook file claiming id ${notebook.id}`);
-          return null;
+  const downloadedNotebooks = await runInBatches(
+    notebooksToDownload,
+    CONCURRENCY,
+    async (item) => {
+      try {
+        const { content } = await downloadFile(item.path, false, provider);
+        if (content) {
+          const notebook = JSON.parse(content);
+          // The owner controls this file; it must describe the notebook it is registered as
+          if (shared && notebook.id !== shared.notebookId) {
+            console.warn(`[Sync] Ignoring shared notebook file claiming id ${notebook.id}`);
+            return null;
+          }
+          notebook.lastSyncedEtag = item.etag;
+          return notebook;
         }
-        notebook.lastSyncedEtag = item.etag;
-        return notebook;
+      } catch (e) {
+        console.error(`Failed to download notebook ${item.notebookId}:`, e);
       }
-    } catch (e) {
-      console.error(`Failed to download notebook ${item.notebookId}:`, e);
-    }
-    return null;
-  });
+      return null;
+    },
+    tickSyncProgress,
+  );
   notebooks.push(...downloadedNotebooks.filter((n) => n));
 
   // IDs of notes whose media was missing on the server — these need a re-upload
@@ -2546,44 +1378,54 @@ export async function downloadAllData(
   const notesWithMissingMedia = new Set();
 
   // Download Notes
-  const downloadedNotes = await runInBatches(notesToDownload, CONCURRENCY, async (item) => {
-    try {
-      const { content } = await downloadFile(item.path);
-      if (content) {
-        const note = JSON.parse(content);
-        // A note file of a shared notebook must be that note, in that notebook:
-        // otherwise saving it would overwrite one of this user's own notes. Its id
-        // also ends up in paths and markup, and another user chose it.
-        if (
-          shared &&
-          (!isSafeId(note.id) ||
-            note.id !== item.noteId ||
-            (note.notebookId ?? null) !== shared.notebookId)
-        ) {
-          console.warn(`[Sync] Ignoring shared note file ${item.path}: id or notebook mismatch`);
-          return null;
+  const downloadedNotes = await runInBatches(
+    notesToDownload,
+    CONCURRENCY,
+    async (item) => {
+      try {
+        const { content } = await downloadFile(item.path, false, provider);
+        if (content) {
+          const note = JSON.parse(content);
+          // A note file of a shared notebook must be that note, in that notebook:
+          // otherwise saving it would overwrite one of this user's own notes. Its id
+          // also ends up in paths and markup, and another user chose it.
+          if (
+            shared &&
+            (!isSafeId(note.id) ||
+              note.id !== item.noteId ||
+              (note.notebookId ?? null) !== shared.notebookId)
+          ) {
+            console.warn(`[Sync] Ignoring shared note file ${item.path}: id or notebook mismatch`);
+            return null;
+          }
+          note._currentFileEtag = item.etag;
+          const decrypted = await decryptNoteFromNextcloud(note);
+
+          const missing = await downloadNoteMedia(
+            decrypted,
+            remoteMediaMap.get(decrypted.id),
+            provider,
+          );
+          if (missing.size > 0) notesWithMissingMedia.add(decrypted.id);
+
+          return decrypted;
         }
-        note._currentFileEtag = item.etag;
-        const decrypted = await decryptNoteFromNextcloud(note);
-
-        const missing = await downloadNoteMedia(decrypted, remoteMediaMap.get(decrypted.id));
-        if (missing.size > 0) notesWithMissingMedia.add(decrypted.id);
-
-        return decrypted;
+        // downloadFile returns { content: null } for a 404 rather than throwing,
+        // so an empty body lands here and not in the catch below. Without this
+        // the note is dropped from the download set in complete silence and the
+        // sync reports "downloaded 0 notes" as though nothing was pending —
+        // which is indistinguishable from there being nothing to do.
+        console.error(
+          `[Sync] Note ${item.noteId} was listed for download but its file is missing or empty: ${item.path}`,
+        );
+      } catch (e) {
+        console.error(`Failed to download note ${item.noteId}:`, e);
       }
-      // downloadFile returns { content: null } for a 404 rather than throwing,
-      // so an empty body lands here and not in the catch below. Without this
-      // the note is dropped from the download set in complete silence and the
-      // sync reports "downloaded 0 notes" as though nothing was pending —
-      // which is indistinguishable from there being nothing to do.
-      console.error(
-        `[Sync] Note ${item.noteId} was listed for download but its file is missing or empty: ${item.path}`,
-      );
-    } catch (e) {
-      console.error(`Failed to download note ${item.noteId}:`, e);
-    }
-    return null;
-  });
+      return null;
+    },
+    tickSyncProgress,
+  );
+  finishSyncPhase();
 
   if (downloadedNotes.filter((n) => n).length < notesToDownload.length) {
     console.warn(
@@ -2600,34 +1442,41 @@ export async function downloadAllData(
   // Must use getRawNote to get the full content (with fileIds) — the index stub
   // only has {id, name, type, size, deleted} with no fileId, so downloadNoteMedia
   // would skip every item and never download any binaries.
+  // Looking at every unchanged note's media and every tombstone: all known in advance
+  startSyncPhase("checking", mediaCheckQueue.length + tombstonesToDownload.length);
   if (mediaCheckQueue.length > 0) {
     console.log(`[Sync] Checking media for ${mediaCheckQueue.length} unchanged notes...`);
-    await runInBatches(mediaCheckQueue, CONCURRENCY, async (stub) => {
-      const remoteMedia = remoteMediaMap.get(stub.id);
-      if (!remoteMedia || remoteMedia.length === 0) return;
-      const rawNote = await getRawNote(stub.id);
-      if (!rawNote) return;
+    await runInBatches(
+      mediaCheckQueue,
+      CONCURRENCY,
+      async (stub) => {
+        const remoteMedia = remoteMediaMap.get(stub.id);
+        if (!remoteMedia || remoteMedia.length === 0) return;
+        const rawNote = await getRawNote(stub.id);
+        if (!rawNote) return;
 
-      // getRawNote does NOT decrypt, so on a locally-encrypted note `media` and
-      // `recordings` arrive as {data, iv} blobs rather than arrays. Every check
-      // inside downloadNoteMedia is array-shaped, so it returned immediately and
-      // this whole pass silently did nothing for encrypted notes — their media
-      // binaries were never downloaded on any device, no matter how many times
-      // the note synced. Decrypt first so the check can actually see the
-      // fileIds it is meant to be looking for.
-      let fullNote = rawNote;
-      if (rawNote.encrypted) {
-        try {
-          fullNote = await decryptNoteLocally(rawNote);
-        } catch (e) {
-          console.warn(`[Sync] Note ${stub.id}: cannot check media, local decryption failed:`, e);
-          return;
+        // getRawNote does NOT decrypt, so on a locally-encrypted note `media` and
+        // `recordings` arrive as {data, iv} blobs rather than arrays. Every check
+        // inside downloadNoteMedia is array-shaped, so it returned immediately and
+        // this whole pass silently did nothing for encrypted notes — their media
+        // binaries were never downloaded on any device, no matter how many times
+        // the note synced. Decrypt first so the check can actually see the
+        // fileIds it is meant to be looking for.
+        let fullNote = rawNote;
+        if (rawNote.encrypted) {
+          try {
+            fullNote = await decryptNoteLocally(rawNote);
+          } catch (e) {
+            console.warn(`[Sync] Note ${stub.id}: cannot check media, local decryption failed:`, e);
+            return;
+          }
         }
-      }
 
-      const missing = await downloadNoteMedia(fullNote, remoteMedia);
-      if (missing.size > 0) notesWithMissingMedia.add(stub.id);
-    });
+        const missing = await downloadNoteMedia(fullNote, remoteMedia, provider);
+        if (missing.size > 0) notesWithMissingMedia.add(stub.id);
+      },
+      tickSyncProgress,
+    );
   }
 
   // Download Tombstones
@@ -2636,7 +1485,7 @@ export async function downloadAllData(
     CONCURRENCY,
     async (item) => {
       try {
-        const { content } = await downloadFile(item.path);
+        const { content } = await downloadFile(item.path, false, provider);
         if (content) {
           const key = item.notebookId || "quickNotes";
           return { key, data: JSON.parse(content) };
@@ -2646,7 +1495,9 @@ export async function downloadAllData(
       }
       return null;
     },
+    tickSyncProgress,
   );
+  finishSyncPhase();
 
   downloadedTombstones.forEach((t) => {
     if (t) tombstones.set(t.key, t.data);
@@ -2717,9 +1568,11 @@ async function attemptMergeEncrypted(fullLocal, remote, opts) {
  * @param {{notebookId: string, canEdit: boolean}} [options.shared]
  */
 export async function fullSync(localNotebooks, localNotes, { shared = null } = {}) {
-  if (!(await isAuthenticated())) {
-    throw new Error("Not authenticated with Nextcloud");
-  }
+  const provider = getProvider();
+  await requireAuthenticated(provider);
+  // Before anything is listed or uploaded: the folder is still the one this device set
+  // up (cloud providers: key check or marker, see cloudService.js). Throws if it is not.
+  if (!shared) await provider.verifyFolder?.();
 
   const rules = passRules(shared);
   // Notes whose local changes can no longer be uploaded (shared roots only)
@@ -2745,7 +1598,7 @@ export async function fullSync(localNotebooks, localNotes, { shared = null } = {
   // Merge inputs: the baseline text both sides last agreed on, and who "local"
   // is, so a conflicting block can say whose version it is. A baseline that
   // cannot be read only costs the three-way merge, never the sync.
-  const localAuthor = await getCurrentUserId();
+  const localAuthor = await getCurrentUserId(provider);
   const mergeOptionsFor = async (noteId) => {
     let base = null;
     try {
@@ -2757,7 +1610,7 @@ export async function fullSync(localNotebooks, localNotes, { shared = null } = {
   };
 
   // Step 1: Download remote data first
-  const remoteData = await downloadAllData(localNotebooks, localNotes, { shared });
+  const remoteData = await downloadAllData(localNotebooks, localNotes, { shared, provider });
 
   // Step 2: Merge notebooks (newer wins)
   const notebooksToUpload = [];
@@ -2890,7 +1743,9 @@ export async function fullSync(localNotebooks, localNotes, { shared = null } = {
   const remoteNoteMap = new Map(remoteData.notes.map((n) => [n.id, n]));
 
   // Check which local notes should be uploaded
+  startSyncPhase("comparing", localNotes.length);
   for (const local of localNotes) {
+    tickSyncProgress();
     // Nothing may be uploaded: keep the change, and do not overwrite it with the remote copy
     if (!rules.upload && local.synced === false && !local.purged) {
       stranded.add(local.id);
@@ -3097,12 +1952,15 @@ export async function fullSync(localNotebooks, localNotes, { shared = null } = {
       notesToDownload.push(remote);
     }
   }
+  finishSyncPhase();
 
   // Step 4: Upload only what needs to be uploaded
+  startSyncPhase("uploading", notebooksToUpload.length + notesToUpload.length);
   const uploadResults = {
-    notebooks: await syncNotebooks(notebooksToUpload, { rules }),
-    notes: await syncNotes(notesToUpload, { rules }),
+    notebooks: await syncNotebooks(notebooksToUpload, { rules, provider }),
+    notes: await syncNotes(notesToUpload, { rules, provider }),
   };
+  finishSyncPhase();
 
   // Step 4b: Heal media for legacy notes that have pdf-page items but no pdfSource.
   // These notes predate pdfSource tracking and were synced before media upload existed,
@@ -3127,7 +1985,7 @@ export async function fullSync(localNotebooks, localNotes, { shared = null } = {
       // Only proceed if the full note actually has pdf-page items with fileIds
       const pdfPageItem = decryptedNote.media?.find((m) => m.type === "pdf-page" && m.fileId);
       if (!pdfPageItem) continue;
-      await syncNoteMedia(decryptedNote);
+      await syncNoteMedia(decryptedNote, { provider });
       // Patch pdfSource so this note is treated correctly going forward.
       // Save without marking synced=false to avoid re-uploading the JSON.
       if (!fullNote.pdfSource) {
@@ -3206,10 +2064,8 @@ const EMPTY_SYNC_RESULT = () => ({
 /**
  * Delete remote notebook (marks in tombstone, doesn't actually delete folder yet)
  */
-export async function deleteRemoteNotebook(notebookId) {
-  if (!(await isAuthenticated())) {
-    throw new Error("Not authenticated with Nextcloud");
-  }
+export async function deleteRemoteNotebook(notebookId, provider = getProvider()) {
+  await requireAuthenticated(provider);
 
   try {
     // Delete the notebook folder recursively
@@ -3218,7 +2074,7 @@ export async function deleteRemoteNotebook(notebookId) {
 
     console.log(`[Sync] Deleting remote notebook folder: ${notebookFolder}`);
     // deleteFile uses WebDAV DELETE which works on folders
-    await deleteFile(notebookFolder);
+    await deleteFile(notebookFolder, provider);
 
     return true;
   } catch (error) {
@@ -3230,10 +2086,8 @@ export async function deleteRemoteNotebook(notebookId) {
 /**
  * Delete remote note (marks in tombstone and deletes file)
  */
-export async function deleteRemoteNote(noteId, notebookId) {
-  if (!(await isAuthenticated())) {
-    throw new Error("Not authenticated with Nextcloud");
-  }
+export async function deleteRemoteNote(noteId, notebookId, provider = getProvider()) {
+  await requireAuthenticated(provider);
 
   try {
     // Get paths
@@ -3244,16 +2098,20 @@ export async function deleteRemoteNote(noteId, notebookId) {
       : getQuickNotesTombstonePath();
 
     // Add to tombstone (etag-protected read-modify-write)
-    await updateRemoteTombstone(tombstonePath, (tombstone) => {
-      addNoteTombstone(tombstone, noteId);
-    });
+    await updateRemoteTombstone(
+      tombstonePath,
+      (tombstone) => {
+        addNoteTombstone(tombstone, noteId);
+      },
+      provider,
+    );
 
     // Delete the actual note file
-    await deleteFile(notePath);
+    await deleteFile(notePath, provider);
 
     // Delete the media folder if it exists
     // deleteFile (WebDAV DELETE) works on folders too
-    await deleteFile(mediaFolder).catch(() => {}); // Ignore if folder doesn't exist
+    await deleteFile(mediaFolder, provider).catch(() => {}); // Ignore if folder doesn't exist
 
     console.log(`[Sync] Deleted remote note ${noteId} and media`);
     return true;
@@ -3267,9 +2125,8 @@ export async function deleteRemoteNote(noteId, notebookId) {
  * Upload tombstone file for a notebook
  */
 export async function uploadTombstone(notebookId, tombstone) {
-  if (!(await isAuthenticated())) {
-    throw new Error("Not authenticated with Nextcloud");
-  }
+  const provider = getProvider();
+  await requireAuthenticated(provider);
 
   const path = notebookId ? getNotebookTombstonePath(notebookId) : getQuickNotesTombstonePath();
 
@@ -3277,7 +2134,7 @@ export async function uploadTombstone(notebookId, tombstone) {
   const cleaned = cleanupOldTombstones(tombstone);
 
   const content = JSON.stringify(cleaned, null, 2);
-  await uploadFile(path, content);
+  await uploadFile(path, content, null, null, { provider });
 
   return true;
 }
@@ -3286,13 +2143,12 @@ export async function uploadTombstone(notebookId, tombstone) {
  * Download tombstone file for a notebook
  */
 export async function downloadTombstone(notebookId) {
-  if (!(await isAuthenticated())) {
-    throw new Error("Not authenticated with Nextcloud");
-  }
+  const provider = getProvider();
+  await requireAuthenticated(provider);
 
   const path = notebookId ? getNotebookTombstonePath(notebookId) : getQuickNotesTombstonePath();
 
-  const { content } = await downloadFile(path);
+  const { content } = await downloadFile(path, false, provider);
 
   if (!content) {
     return createEmptyTombstone();
@@ -3306,15 +2162,14 @@ export async function downloadTombstone(notebookId) {
  * Downloads all files from flat structure and re-uploads in hierarchical structure
  */
 export async function migrateToHierarchical() {
-  if (!(await isAuthenticated())) {
-    throw new Error("Not authenticated with Nextcloud");
-  }
+  const provider = getProvider();
+  await requireAuthenticated(provider);
 
   console.log("Starting migration from flat to hierarchical structure...");
 
   try {
     // Step 1: Download all files from flat structure
-    const legacyFiles = await listFiles(ROOT_FOLDER);
+    const legacyFiles = await listFilesWith(provider, ROOT_FOLDER);
 
     const notebooks = [];
     const notes = [];
@@ -3324,7 +2179,7 @@ export async function migrateToHierarchical() {
         if (file.name.startsWith("notebook_") && file.name.endsWith(".json")) {
           const notebookId = file.name.replace("notebook_", "").replace(".json", "");
           const path = getLegacyNotebookPath(notebookId);
-          const { content } = await downloadFile(path);
+          const { content } = await downloadFile(path, false, provider);
 
           if (content) {
             notebooks.push(JSON.parse(content));
@@ -3332,7 +2187,7 @@ export async function migrateToHierarchical() {
         } else if (file.name.startsWith("note_") && file.name.endsWith(".json")) {
           const noteId = file.name.replace("note_", "").replace(".json", "");
           const path = getLegacyNotePath(noteId);
-          const { content } = await downloadFile(path);
+          const { content } = await downloadFile(path, false, provider);
 
           if (content) {
             notes.push(JSON.parse(content));
@@ -3346,15 +2201,15 @@ export async function migrateToHierarchical() {
     console.log(`Found ${notebooks.length} notebooks and ${notes.length} notes in flat structure`);
 
     // Step 2: Create hierarchical structure
-    await ensureHierarchicalStructure();
+    await ensureHierarchicalStructure(provider);
 
     // Step 3: Upload notebooks to hierarchical structure
     console.log("Uploading notebooks to hierarchical structure...");
-    await syncNotebooks(notebooks);
+    await syncNotebooks(notebooks, { provider });
 
     // Step 4: Upload notes to hierarchical structure
     console.log("Uploading notes to hierarchical structure...");
-    await syncNotes(notes);
+    await syncNotes(notes, { provider });
 
     // Step 5: Optionally delete old flat files (commented out for safety)
     // for (const file of legacyFiles) {
@@ -3384,7 +2239,8 @@ export async function migrateToHierarchical() {
  * Also checks local storage version to avoid re-migration
  */
 export async function needsMigration() {
-  if (!(await isAuthenticated())) {
+  const provider = getProvider();
+  if (!(await isAuthenticated(provider))) {
     return false;
   }
 
@@ -3398,7 +2254,7 @@ export async function needsMigration() {
       return false;
     }
 
-    const files = await listFiles(ROOT_FOLDER);
+    const files = await listFilesWith(provider, ROOT_FOLDER);
 
     // Check if any flat structure files exist
     const hasLegacyFiles = files.some(
@@ -3422,14 +2278,13 @@ export async function needsMigration() {
  * Only call this after confirming migration was successful
  */
 export async function cleanupLegacyFiles() {
-  if (!(await isAuthenticated())) {
-    throw new Error("Not authenticated with Nextcloud");
-  }
+  const provider = getProvider();
+  await requireAuthenticated(provider);
 
   console.log("Cleaning up legacy flat structure files...");
 
   try {
-    const files = await listFiles(ROOT_FOLDER);
+    const files = await listFilesWith(provider, ROOT_FOLDER);
     let deletedCount = 0;
 
     for (const file of files) {
@@ -3439,7 +2294,7 @@ export async function cleanupLegacyFiles() {
           file.name.endsWith(".json")
         ) {
           const path = `${ROOT_FOLDER}/${file.name}`;
-          await deleteFile(path);
+          await deleteFile(path, provider);
           deletedCount++;
           console.log(`Deleted legacy file: ${file.name}`);
         }

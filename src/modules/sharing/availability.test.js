@@ -13,6 +13,8 @@ beforeEach(async () => {
   vi.resetModules();
   vi.stubEnv("VITE_PLATFORM", "tauri");
   localStorage.clear();
+  // A fresh spy: the calls of a previous test would fail "not asked" checks when run after it
+  isAuthenticated.mockReset();
   isAuthenticated.mockResolvedValue(true);
   ({ isSharingAvailable } = await import("./availability.js"));
 });

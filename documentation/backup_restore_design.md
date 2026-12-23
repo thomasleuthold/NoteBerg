@@ -1,56 +1,64 @@
-# Backup & Restore — Design
+# Backup and restore: design
 
-Full local backup to a single `.zip` and restore from it, on **native builds only** (Windows + Android). Absent from the Nextcloud app build, which has no local IndexedDB corpus to back up — it reads WebDAV directly.
-
-
----
-
-## 1. What the feature does
-
-- **Backup to file** — one `.zip` containing every notebook, note, and binary (images, PDFs, recordings), optionally password-protected.
-- **Restore from file** — reads that `.zip` back into local storage, non-destructively.
-- **Freshness tracking** — the app remembers when it last backed up and nudges when that has gone stale, so a six-month-old backup is not mistaken for protection.
-
-**Deliberately out of scope:** the `settings` store (credentials, `encryption_config` — see §7), scheduled/automatic backups, incremental backups, cross-device transfer, notebook-subset selection, and the Nextcloud build entirely.
+A full local backup to one `.zip` and restore from it, **native builds only**
+(Windows, Linux, Android). Not in the Nextcloud app (no local data; it reads
+WebDAV). Section numbers are stable (code comments cite them).
 
 ---
 
-## 2. Why Rust owns the archive
+## 1. What it does
 
-The obvious implementation — assemble the zip in JS, hand Rust the bytes — fails on the IPC boundary before it fails on anything else. The existing `save_pdf` pattern passes bytes as `Array.from(bytes)`, turning every byte into a JSON number: roughly 4× inflation, so a 500 MB backup becomes a ~2 GB JSON string. A JS zip library has the mirror problem: the assembled archive must exist whole in the JS heap before it can cross to Rust at all.
+- **Backup**: one `.zip` with every notebook, note and file (images, PDFs,
+  recordings), optionally password-protected.
+- **Restore**: reads it back, non-destructively.
+- **Freshness**: remembers the last backup and nudges when it is stale.
 
-**Rust owns the archive; JS streams entries into it, one at a time:**
+Out of scope: the `settings` store (credentials, `encryption_config`, §7),
+scheduled or incremental backups, cross-device transfer, choosing notebooks, the
+Nextcloud app.
 
+## 2. Rust owns the archive
+
+Building the zip in JS fails at the IPC boundary: bytes as `Array.from(bytes)` are
+JSON numbers (~4× larger, a 500 MB backup becomes a ~2 GB string), and a JS zip
+library holds the whole archive in the heap. So JS streams entries into Rust:
+
+```mermaid
+sequenceDiagram
+    participant JS
+    participant R as backup.rs
+    JS->>R: backup_begin(path, password?)
+    Note over R: ZipWriter on {name}.partial, streaming to disk
+    loop each entry
+        JS->>R: backup_add_text (JSON) or backup_begin_entry + backup_write_chunk
+        JS->>JS: progress.update(i, total)
+    end
+    JS->>R: backup_finish()
+    Note over R: central directory, sync_all, rename onto path
+    R-->>JS: path, size
 ```
-JS                                      Rust
-──                                      ────
-backup_begin(path, password?)     ───▶  open ZipWriter on a real file handle,
-                                         streaming to disk, never buffered whole
 
-for each entry (loop in JS):
-  backup_add_entry / begin_entry  ───▶  write one entry
-  + write_chunk (8 MiB slices)         drop each chunk after writing
-  progress.update(i, total, …)
-
-backup_finish()                   ───▶  finalize central directory, rename the
-                                         .partial file onto the path → path + size
-```
-
-Peak memory and peak IPC payload are both bounded by one chunk, not the archive or even one whole entry. Restore mirrors it — `restore_open` → manifest + entry list, `restore_read_begin/chunk/end` → one entry's bytes in slices — and **JS drives the read loop**, so every conflict decision happens in JS where the DB and UI live.
-
-Binary entries cross in **8 MiB chunks** (`CHUNK_BYTES`; **2 MiB on Android**, `ANDROID_CHUNK_BYTES`, because there the base64 string is also copied through JNI) via `backup_begin_entry`/`backup_write_chunk` on write and `restore_read_begin`/`restore_read_chunk`/`restore_read_end` on read. This refines "one entry per call" to "one chunk per call": cancellation is honoured mid-file, and the progress line can show a per-file percentage. JSON entries (small, always read whole) go through single-call `backup_add_text`/`restore_read_text` instead.
-
-On read, `restore_read_begin` decodes the whole entry (decrypting and inflating it) into one staging file, `noteberg-restore-entry-{pid}.bin`. That file goes in the OS temp dir on desktop and in the app cache dir on Android. Chunks are then served from the staging file, so a 300 MiB PDF costs one chunk of RAM. `restore_read_end`/`restore_close` delete it.
-
-Crate: `zip = "8.6"` with `aes-crypto` (WinZip AES-256, never legacy ZipCrypto) and `deflate-flate2-zlib-rs` — a pure-Rust deflate backend, needed because the plain `deflate-flate2` feature leaves flate2 without one on Android.
+- Peak memory and IPC payload are one chunk: **8 MiB** (`CHUNK_BYTES`), **2 MiB on
+  Android** (`ANDROID_CHUNK_BYTES`, the base64 string is also copied through JNI).
+  Cancellation works mid-file; progress can show a per-file percentage.
+- **Restore mirrors it**: `restore_open` → manifest and entry list;
+  `restore_read_text` for JSON; `restore_read_begin/chunk/end` for binaries. JS
+  drives the loop, so every conflict decision is made where the database and UI are.
+- `restore_read_begin` decodes (decrypts, inflates) one entry into a staging file
+  `noteberg-restore-entry-{pid}.bin` (OS temp dir; Android app cache) and serves
+  chunks from it: a 300 MiB PDF costs one chunk of RAM. `restore_read_end` /
+  `restore_close` delete it.
+- Crate `zip = "8.6"` with `aes-crypto` (WinZip AES-256, never ZipCrypto) and
+  `deflate-flate2-zlib-rs` (pure Rust; plain `deflate-flate2` has no backend on
+  Android).
 
 ### Android: cache, then copy
 
-`rfd` (the desktop file-dialog crate) is desktop-only, and Android gives an app no path it may freely write a user-visible file to — it needs the Storage Access Framework. Rust always writes to a plain filesystem path in the app cache dir; `BackupFilePlugin.kt` then does the SAF side: `ACTION_CREATE_DOCUMENT`/`ACTION_OPEN_DOCUMENT` plus a cache ↔ URI copy, deleting the cache file in every outcome (including cancel and error). This keeps the Rust archive code identical on every platform and reuses the FileProvider/intent shape already proven in `PdfSavePlugin.kt`.
-
-Pre-flight: both backup and restore check the estimated/reported size against free cache space (estimate × 1.2, minimum 20 MB headroom) before doing any work, so a shortfall is reported up front rather than discovered mid-copy.
-
----
+`rfd` is desktop-only and Android needs the Storage Access Framework. Rust writes to
+a path in the app cache; `BackupFilePlugin.kt` does `ACTION_CREATE_DOCUMENT` /
+`ACTION_OPEN_DOCUMENT` and the cache ↔ URI copy, deleting the cache file in every
+outcome. The Rust code stays the same everywhere. Both directions check free cache
+space first (estimate × 1.2, at least 20 MB headroom).
 
 ## 3. Archive format
 
@@ -63,9 +71,12 @@ quickNotes/{noteId}.json
 quickNotes/{noteId}_media/{fileId}.{ext}
 ```
 
-**Deliberately identical to the Nextcloud sync layout** (`storagePaths.js`), minus the root folder. This buys three things: the existing path builders and id validators (`assertSafeId`/`assertSafeFilename`) work unchanged; a backup is human-inspectable and hand-recoverable; and a `NoteBerg` folder pulled from Nextcloud becomes a valid backup just by adding a `manifest.json` at the zip root.
-
-No tombstones — they are sync bookkeeping, and restoring stale ones would resurrect deletions as sync instructions. **Soft-deleted (recycle bin) items are included** with their `deleted` flag, so the recycle bin survives a restore; purged stubs are not written.
+- **The sync layout** (`storagePaths.js`) without the root: path builders and id
+  validators work unchanged, a backup can be inspected by hand, and a synced
+  `NoteBerg` folder plus a `manifest.json` is a valid backup.
+- **No tombstones** (sync bookkeeping; restoring them would replay deletions).
+- **Recycle bin included** (`deleted` flag kept); purged stubs are not written.
+- **Shared notebooks excluded** (they belong to their owner).
 
 ### `manifest.json`
 
@@ -81,99 +92,104 @@ No tombstones — they are sync bookkeeping, and restoring stale ones would resu
 }
 ```
 
-Written **last**, so its counts and byte total are exact, and **always unencrypted** even in a password-protected archive — it holds no content, only counts and versions, and the restore UI needs it before asking for a password. Readers locate it by name, so its position in the zip is irrelevant.
-
-**Version gating on restore:** a `schema` or `dbVersion` newer than the running app refuses outright — writing shapes the app cannot read is worse than refusing. Older is accepted; note/notebook shapes are forward-compatible within a schema line.
+- Written **last** (exact counts) and **never encrypted** (no content; the restore UI
+  needs it before asking for a password). Found by name.
+- **Version gate**: a newer `schema` or `dbVersion` is refused; older is accepted.
 
 ### Notes are written decrypted
 
-`getNote()` decrypts locally-encrypted content before it is serialized — the same outcome as the Nextcloud upload path's `decryptNoteLocally`, reached independently rather than by importing the sync module, so backup carries no coupling to sync. A backup holding ciphertext would be unreadable after exactly the event that makes a backup necessary: a master-password reset. The zip password is the protection layer instead, and the UI states plainly that an unencrypted backup is unencrypted.
+`getNote()` decrypts local encryption before serializing (independently of the sync
+module). Ciphertext would be unreadable after exactly the event that makes a backup
+necessary: a master-password reset. The zip password protects instead; the UI says
+an unencrypted backup is unencrypted.
 
 ### Deduplication
 
-`pdf-page` media items all share one `fileId` (the source PDF binary). `collectNoteFileIds()` deduplicates per note with the same `seenIds` guard `syncNoteMedia` uses, so a 500-page PDF note doesn't write the same binary 500 times.
-
----
+The pages of one PDF share a `fileId`; `collectNoteFileIds()` writes each file once
+per note (the `seenIds` guard of `syncNoteMedia`).
 
 ## 4. Archive password
 
-A single un-confirmed password field is a data-loss trap for a *setting* action — one typo makes a permanently unreadable archive, discovered months later at the exact moment it's needed. The backup password dialog therefore mirrors `showMasterPasswordSetup()`'s shape: password + confirm field, strength meter (`calculatePasswordStrength` from `encryption.js`), and an explicit unrecoverable-password warning. It states two things plainly, because both are easy to assume wrongly: backups are otherwise stored unencrypted, and **this password is independent of the master password** — using the same one is fine, but the app never implies they're linked.
+One unconfirmed password field would be a data-loss trap (a typo found months later).
+The dialog mirrors `showMasterPasswordSetup()`: password and confirmation, strength
+meter (`calculatePasswordStrength`), an unrecoverable-password warning, and two
+plain statements: backups are otherwise unencrypted, and **this password is
+independent of the master password**.
 
-Implementation deviates from the original plan in three ways:
-
-- **No password hint field.** The plan called for one, stored in the plain manifest — but a hint that actually helps recovery is a hint that leaks, sitting unencrypted beside the data it protects. Dropped; the restore prompt just re-asks on a wrong password.
-- **Password floor is stricter than the master password's.** Strength ≥ 50 (master password's setup floor is 30) plus a minimum length of 8, because WinZip AES fixes its KDF at PBKDF2-SHA1 with only 1000 iterations — weak enough that the archive is meaningfully attackable offline, unlike the master password's PBKDF2-SHA256 at 600,000 iterations.
-- **Never persisted.** Only a boolean, `backupEncryptByDefault`, is remembered (pre-checking the encrypt option next time) — never the password itself.
-
-Encryption is zip's own per-entry WinZip AES-256; there is no whole-archive mode. The manifest entry is simply the one entry written without it.
-
----
+- **No hint field**: a useful hint leaks, stored unencrypted next to the data.
+- **Stricter floor than the master password**: strength ≥ 50 (master: 30) and at
+  least 8 characters, because WinZip AES uses PBKDF2-SHA1 with 1000 iterations.
+- **Never stored**: only `backupEncryptByDefault` is remembered.
+- Encryption is per entry (WinZip AES-256); the manifest is the one entry without it.
 
 ## 5. Restore: non-destructive by construction
 
-### 5.1 Four stages, in order
+### 5.1 Four stages
 
-```
-indexArchive()   validate every entry name and size — nothing read yet
-scanRestore()    dry run: read JSON metadata, diff against local by id
-planRestore()    turn the scan + the user's mode/decisions into actions
-applyRestore()   execute, reporting progress, honouring cancellation
-```
-
-Splitting the decision (stages 1–3) from the write (stage 4) is what makes every write provably safe before anything happens to local storage.
-
-### 5.2 Restore modes, named by intent
-
-| Mode | Behavior |
+| Stage | Does |
 |---|---|
-| **Restore missing items only** | Existing items untouched; only absent ones added. Zero prompts. |
-| **Restore from backup, keep replaced notes in recycle bin** *(default when conflicts exist)* | Backup wins where newer; local wins otherwise. Displaced locals go to the recycle bin (§5.4). |
-| **Replace everything** | Purge local data first, then restore verbatim. Confirmed as a destructive action; refused while Nextcloud is connected (§5.6). |
+| `indexArchive()` | validate every entry name and size; nothing read yet |
+| `scanRestore()` | dry run: read JSON, diff against local by id |
+| `planRestore()` | scan + mode + decisions → actions |
+| `applyRestore()` | execute with progress and cancellation |
 
-**"Missing only" is not the default**, despite being the conservative-sounding choice — because in the two most common real reasons someone restores ("this note is now wrong, give me the backup version" / "my sync state is bad, restore the good backup"), missing-only does *nothing*: every note already exists, so nothing is touched, and the restore silently reports success while changing nothing. Prefer-backup is safe as a default only because Tier 3 (§5.4) means it never actually destroys anything.
+Deciding (1–3) is separate from writing (4), so every write is known safe first.
 
-### 5.2.1 The scan decides how much UI appears
+### 5.2 Modes
 
-The number of decisions shown must scale with the number of genuine conflicts:
+| Mode | Behaviour |
+|---|---|
+| **Restore missing items only** | existing items untouched, absent ones added; no prompts |
+| **Restore from backup, keep replaced notes in recycle bin** (default with conflicts) | backup wins where newer, local otherwise; displaced notes go to the recycle bin (§5.4) |
+| **Replace everything** | purge local data, then restore verbatim; confirmed as destructive; refused while sync is connected (§5.6) |
+
+"Missing only" is not the default: in the common cases ("give me the backup version",
+"my sync state is bad") every note exists, so it changes nothing and reports success.
+Prefer-backup is safe as default because displaced notes are kept (§5.4).
+
+### 5.2.1 UI scales with real conflicts
 
 | Scan result | Flow |
 |---|---|
-| Empty local corpus | Pick file → one confirm → progress → done. No mode selection. |
-| Existing data, no id collisions | Same, plus "nothing existing will be replaced." |
-| Existing data with genuine conflicts | Mode selection + conflict summary → optional per-item review → progress → done. |
+| empty local data | pick file → confirm → progress → done |
+| data, no id collisions | the same, plus "nothing existing will be replaced" |
+| real conflicts | mode + conflict summary → optional review → progress → done |
 
-An item is a genuine conflict only when **both** `modified` and `version` disagree between archive and local (`noteStatus()` in `restore.js`); same-version items need no decision. A scan that finds nothing to decide produces no decision UI — offering a three-way merge choice to someone restoring onto a blank device is noise implying a risk that isn't present.
+A conflict needs **both** `modified` and `version` to differ (`noteStatus()` in
+`restore.js`).
 
 ### 5.3 Conflict review
 
-The review list is title + local/backup timestamps only, no content previews — previews would mean decrypting and rendering every conflicting note during a dry-run scan, at list scale that's real cost for a rarely-used affordance. Per-item keep-local / keep-backup toggle, plus select-all shortcuts.
+Title and both timestamps only (previews would decrypt and render every conflicting
+note during the scan). Keep local / keep backup per item, plus select all.
 
-### 5.4 Tier 3 — displace and rename, never overwrite in place
+### 5.4 Displace and rename, never overwrite in place
 
-Whenever the backup's version of a note wins over an existing local one:
+When the backup's version wins over a local note:
 
-1. `copyNote()` deep-copies the local note's blobs under a **new id**, freeing the original id.
-2. The copy's title gets a translated `(replaced)` suffix (`withReplacedSuffix()`).
-3. The copy is marked `deleted: true` — it lands in the recycle bin rather than cluttering the notebook.
-4. The backup's note is written at the reclaimed original id.
+1. `copyNote()` deep-copies the local note and its files under a **new id**.
+2. The copy's title gets a translated "(replaced)" suffix (`withReplacedSuffix()`),
+   **idempotent** (not appended twice in the same locale; a language switch between
+   restores can add a second, accepted).
+3. The copy is `deleted: true` (in the recycle bin).
+4. The backup's note is written at the original id.
 
-The suffix logic is **idempotent**: if the title already ends in the current locale's suffix, it is not appended again. Titles have no length cap and are CSS-ellipsised everywhere they're shown, so a naive repeat-append would silently produce an unreadable, indistinguishable chain after a few re-restores — exactly the audit trail the suffix exists to prevent from happening. (A user who switches app language between restores can legitimately end up with one suffix of each; accepted, not worth a locale-independent marker.)
+Files are not cleaned up during restore (the copy holds its own); normal purging
+reclaims them. Displaced notes have no marker in the bin; the completion dialog states
+the count and links to the bin (`showRestoreCompleteDialog`).
 
-Blobs orphaned by a displaced note are not cleaned up during restore — the recycle-bin copy holds its own deep copies, and the normal purge path reclaims the space later.
+### 5.5 Notebooks
 
-**v1 does not mark displaced notes visually in the recycle bin.** The completion dialog states the count and offers a button straight to the bin (`showRestoreCompleteDialog`), which covers the moment it matters; a dedicated marker (needing a `displacedByRestoreAt`-style field and a decision on bin filtering) is deferred.
+- Id absent → created.
+- Id exists, other title → **local title kept**, notes restored into it, mismatch
+  listed in the summary.
+- Id exists, soft-deleted → undeleted.
 
-### 5.5 Notebooks: conflict only on id collision
+No displacement for notebooks.
 
-- Id absent locally → create from the archive.
-- Id exists, title differs → **keep the local title**, restore notes into it anyway, and note the mismatch in the summary. A notebook is a container; silently renaming a user's notebook is worse than a stale title.
-- Id exists and was soft-deleted → undelete it, since the archive asserts it should exist.
+### 5.6 Sync
 
-No Tier-3 displacement for notebooks — that machinery is note-only.
-
-### 5.6 The sync interaction
-
-Every restored note/notebook is written re-entering sync as a fresh edit:
+Every restored item re-enters sync as a fresh edit:
 
 ```js
 {
@@ -185,29 +201,42 @@ Every restored note/notebook is written re-entering sync as a fresh edit:
 }
 ```
 
-The version takes the max of local and archive, so a note that already reached a high version elsewhere (server, other devices) but has never been seen on this device is not rolled back to a low one, which would make it look like a stale fork on the next sync. Notebooks bump past a purged stub's version the same way.
+- The max of both versions keeps a note seen at a high version elsewhere from looking
+  like a stale fork. Notebooks bump past a purged stub's version too.
+- **`restoredAt`**: a restored note against a server copy would classify as "modified
+  on both sides" and the merge would re-apply the server's `deletedStrokes`, undoing
+  the restore. With `restoredAt` the sync lets **local win outright**, uploading with
+  the remote etag as `If-Match` base. `updateNoteEtag()` clears it after the upload;
+  it never goes into an upload (`SYNC_ONLY_FIELDS`) or an archive
+  (`stripArchiveFields`).
 
-This alone is not sufficient for a note that still exists on the server. The sync engine compares etags, not versions, and a restored note (`lastSyncedEtag: null`) against any server copy classifies as "modified on both sides" — which runs `attemptMerge`, a stroke union that reapplies the server's `deletedStrokes`. That would put back exactly the edits the restore exists to undo. So restored notes also carry a transient field, **`restoredAt`**: the sync classifier treats its presence as "local wins outright," uploading as-is with the remote etag as the `If-Match` base. `updateNoteEtag()` clears the marker once the upload lands; it never crosses into an upload body or an archive (`SYNC_ONLY_FIELDS` strips it going out, `stripArchiveFields` strips it coming in). The post-restore sync runs with `preferNewer` so anything left over resolves by the timestamp the restore just set.
+Guardrails, for the whole operation:
 
-**Guardrails, enforced for the whole operation, not sampled once:**
+- **No restore while a sync runs** (`getIsSyncing()` in `preflightMessage()`).
+- **AutoSync suspended** throughout (`suspendAutoSync()` / `resumeAutoSync()`,
+  reference-counted, released in `finally`): its listeners could otherwise start a
+  sync mid-restore.
+- **A sync follows** when a sync provider is connected (`performSync({ silent,
+  skipConflictResolution, preferNewer })`, not awaited, shown in the footer).
+- **"Replace everything" scans before purging**: every JSON entry is read and
+  decrypted (verifying password and AES authentication) before `purgeLocalData()`.
+  Media are read only during apply, so a damaged media entry or a full disk shows
+  after the purge.
+- **"Replace everything" is refused while a sync provider is connected** (Nextcloud,
+  OneDrive or Google Drive): purge and re-upload look like a mass deletion. The dialog
+  says why, that disconnecting keeps the notes on the server, and offers **Disconnect
+  and continue**, which signs out the provider in use (`disconnectSync`).
+- Merge-mode restores stay allowed while connected (they only move versions forward).
 
-- **Restore blocks while a sync is in flight** (`getIsSyncing()`, checked in `preflightMessage()` before the file picker opens; autoSync is suspended once the picker returns).
-- **AutoSync is suspended for the duration.** `autoSync.js` is event-driven (fires on navigate, note-created, notebook-created), so a one-time check at the start is not enough — a sync could start mid-restore from its own listeners. `suspendAutoSync()`/`resumeAutoSync()` is a reference-counted pair, released in a `finally`.
-- **A sync runs after restore completes** when Nextcloud is connected (`performSync({ silent, skipConflictResolution, preferNewer })`, not awaited; progress shows in the footer), so the restored state reaches the server before anything else can touch it.
-- **"Replace everything" scans before it purges.** `scanRestore()` reads and parses every JSON entry (decrypting them, which verifies the password and each entry's AES authentication) before `purgeLocalData()` runs, so a corrupt or wrongly-keyed archive is refused while local data is still intact. Media entries are only read during apply, so a damaged media entry, or a full disk, is discovered after the purge.
-- **"Replace everything" refuses to run while Nextcloud is connected.** Purging and re-uploading looks like a mass deletion from the server's perspective. The blocked dialog states the reason, states what disconnecting does *not* do (notes stay on the server), and offers an inline **[Disconnect and continue]** button rather than sending the user to hunt through another settings section.
+### 5.7 Media
 
-Merge-mode restores stay available while connected — they only ever move `version` forward, which the sync engine sees as an ordinary edit.
+`{noteId}_media/` entries are written to `files` by the `fileId` in the file name.
+UUIDs make collisions with unrelated blobs impractical; an existing key is a no-op
+(`checkFileExists()`).
 
-### 5.7 Media restoration
+## 6. Freshness
 
-Each restored note's `{noteId}_media/` entries are keyed by the `fileId` parsed from the filename and written to the `files` store. Because `fileId`s are UUIDs, a key collision with an unrelated local blob isn't a practical concern — where the key already exists, `checkFileExists()` treats the write as a harmless no-op rather than re-fetching identical bytes.
-
----
-
-## 6. Backup freshness
-
-Nothing about backup is protective if the app never says how stale the last one is. After every **successful** backup (never on cancel or failure — that would make the feature lie about the one thing it guarantees), the settings store records:
+After every **successful** backup (never on cancel or failure):
 
 ```jsonc
 {
@@ -218,75 +247,76 @@ Nothing about backup is protective if the app never says how stale the last one 
 }
 ```
 
-Deliberately **not** stored: the file path. It goes stale the moment the file moves, gets deleted, or (on Android) was a SAF URI that never survives past the session — a stale path shown as fact is worse than none. The completion dialog shows the real path once, at the one moment it's true.
+- **No file path** (it goes stale; on Android a SAF URI does not outlive the session).
+  The completion dialog shows the path once.
+- The Backup section header: "Never backed up", "Last backup: 3 days ago (340 notes)",
+  or that plus a nudge.
+- **Nudge only when both**: older than 30 days (or none), **and** the notes grew by 10 %
+  or 10 notes, whichever is smaller. Only in the Backup section, never a modal.
+- A future scheduler would read this state: staleness (now) → reminders → automatic.
 
-The Backup section header reflects this state before either button: "Never backed up" (never), "Last backup: 3 days ago (340 notes)" (recent), or the same plus a staleness nudge. The nudge fires only when **both** hold — either alone is a false alarm:
+## 7. Excluded
 
-1. the last backup is older than 30 days (or there was none), **and**
-2. the corpus has grown meaningfully since: by 10% or by 10 notes, whichever is smaller.
+The `settings` store holds `encryption_config` and credentials (`purgeLocalData()`
+keeps it for the same reason). In a backup it would make "a file of your notes" a
+plaintext file with credentials. If ever wanted: a separate opt-in with its own
+warning, credentials stripped.
 
-A user who hasn't touched the app in six months does not need to be told to re-back-up an unchanged corpus. The nudge lives only in the Backup section — never a modal, which trains users to reflexively dismiss the dialog that eventually matters.
+## 8. Security
 
-Automatic/scheduled backups remain out of scope, but this state is deliberately what a future scheduler would read — the intended progression is surface staleness (shipped) → reminder cadence → automate.
-
----
-
-## 7. What's excluded, and why
-
-The `settings` store holds `encryption_config` and Nextcloud credential material — `purgeLocalData()` already leaves it untouched for the same reason. Putting it in a backup turns a "file of your notes" into a plaintext-by-default file that also contains credentials, a materially different security posture. Excluded from v1; if wanted later it would ship as a separate, explicitly-labeled opt-in with its own warning, and credentials stripped even then.
-
----
-
-## 8. Security notes
-
-- **Every id and filename parsed from an archive is untrusted** — an entry named `../../../../etc/passwd`, or containing a backslash, leading `/`, or NUL, is rejected outright, and the whole archive is refused on the first violation rather than skipping just that entry (a crafted name is evidence about the whole file). Routed through the same `assertSafeId`/`assertSafeFilename` the sync layer uses.
-- **Zip-bomb guards, at two ceilings.** Media entries: 1 GiB. JSON entries: 64 MiB — far lower, because they're read whole and cross the IPC boundary as one string; no genuine note comes close. A declared compression ratio above ~1032:1 (deflate's real ceiling) above a 1 MiB floor is treated as corrupt/hostile rather than data. Declared entry sizes are also cross-checked against the manifest's `totalBytes` (with slack) before any read.
-- **Wrong password fails as a distinguishable, typed error** (`WRONG_PASSWORD`), not a generic parse failure — checked against the AES verifier on the first encrypted entry before any data is decoded.
-- **Note titles or content are never logged** in the backup/restore path — only ids and paths, matching the existing sync code's discipline.
-- **The Android cache temp file is deleted in every outcome** — success, cancel, and error alike — via `finally`-style cleanup on both the Kotlin and Rust sides.
-
----
+- **Archive ids and names are untrusted**: `..`, backslash, leading `/` or NUL refuse
+  the **whole archive** (a crafted name says something about the file). Same
+  `assertSafeId` / `assertSafeFilename` as sync.
+- **Zip-bomb ceilings**: media entries 1 GiB, JSON entries 64 MiB (read whole, one IPC
+  string). A declared ratio above ~1032:1 (deflate's real maximum) beyond a 1 MiB floor
+  is refused. Declared sizes are checked against the manifest's `totalBytes` (with
+  slack) before reading.
+- **Wrong password** is a typed error (`WRONG_PASSWORD`), checked on the AES verifier
+  of the first encrypted entry before decoding.
+- **No titles or content in logs**, only ids and paths.
+- **The Android cache file is deleted in every outcome** (Kotlin and Rust).
 
 ## 9. Pre-flight and progress
 
-Neither operation may start from an arbitrary app state:
-
-- **No note open** — an open `NoteCanvas` has writes in flight; its `destroy()` promise (thumbnail save + recognition) must resolve first, or a backup could capture a note the user can see but the DB hasn't received yet.
-- **No sync in flight**, checked via `getIsSyncing()`.
-- Restore additionally suspends autoSync for the whole run and dispatches `notes-updated` on completion (§5.6), matching the existing purge-button pattern so the overview doesn't show a stale corpus.
-
-Progress is **entry-count plus a detail line** naming the current file (`showProgressDialog`'s `update()` + `setNote()`), rather than byte-weighted — the lighter of the two options considered, since a stalled-looking counter during one large PDF still shows *why* via the filename. `indeterminate()` covers phases with no meaningful count: archive finalization, the dry-run scan, and the Android cache↔SAF copy.
-
-**The destination is replaced only by a complete archive.** `Writer` writes to a sibling `{name}.partial` and, in `finish()`, renames it over the destination after `sync_all`. A user who picks an existing backup as the destination therefore keeps it intact through a cancel, an error, or a full disk; the old file is replaced only by a finished archive. On Android the picker reports whether the chosen document already had content (`existing`), and such a document is never deleted on cancel or failure, unlike a freshly created empty one.
-
-**Cancellation:** a cancelled backup deletes the partial file and leaves freshness state untouched. A cancelled restore leaves already-written notes in place — they're valid, correctly re-dirtied — and the summary says so explicitly, because restore is idempotent (stable ids, monotonic version bumps) and re-running is safe and skips what's already done.
-
----
+- **No note open**: an open `NoteCanvas` has writes in flight; its `destroy()` must
+  resolve first, or the backup could miss what the user sees.
+- **No sync running** (`getIsSyncing()`).
+- Restore suspends autoSync and dispatches `notes-updated` at the end.
+- **Progress**: entry count plus the current file name (`showProgressDialog`
+  `update()` + `setNote()`); `indeterminate()` for finalizing, the scan and the Android
+  copy.
+- **The destination is replaced only by a complete archive**: `Writer` writes
+  `{name}.partial` and renames it after `sync_all`, so a chosen existing backup survives
+  cancel, error or a full disk. On Android the picker reports whether the document had
+  content (`existing`); such a document is never deleted.
+- **Cancel**: a backup deletes its partial file, freshness unchanged. A restore keeps
+  what it wrote (valid, re-dirtied); restore is idempotent, so running it again is safe.
 
 ## 10. Module map
 
-| File | Responsibility |
+| File | Does |
 |---|---|
-| `src/modules/backup_restore/backup.js` | Entry-stream generation, manifest, freshness state, size estimate. Pure logic — no UI, no Tauri. |
-| `src/modules/backup_restore/restore.js` | Index → scan → plan → apply; entry-name validation; zip-bomb guards. Pure logic. |
-| `src/modules/backup_restore/backupArchive.js` | Tauri invoke wrapper (chunked read/write commands) + in-memory archive for tests. |
-| `src/components/backupSection.js` | Settings section markup and both flows. Lazy-loaded from `settingsMode.js`, native only. |
-| `src/components/backupModals.js` | Password setup, restore password prompt, mode + conflict review, NC-blocked dialog, completion summary. |
-| `src/modules/autoSync.js` | `suspendAutoSync()` / `resumeAutoSync()` — reference-counted suppression. |
-| `src-tauri/src/backup.rs` | Streaming zip writer/reader, AES-256, chunked per-entry IPC commands. |
-| `src-tauri/gen/android/.../BackupFilePlugin.kt` | SAF create/open + cache↔URI copy, free-space query. |
+| `src/modules/backup_restore/backup.js` | entries, manifest, freshness, size estimate (no UI, no Tauri) |
+| `src/modules/backup_restore/restore.js` | index, scan, plan, apply; name validation; bomb guards (no UI, no Tauri) |
+| `src/modules/backup_restore/backupArchive.js` | Tauri wrapper for the chunked commands; in-memory archive for tests |
+| `src/components/backupSection.js` | settings section and both flows (lazy, native only) |
+| `src/components/backupModals.js` | password setup and prompt, modes and review, sync-blocked dialog, summary |
+| `src/modules/autoSync.js` | `suspendAutoSync()` / `resumeAutoSync()` |
+| `src-tauri/src/backup.rs` | streaming zip writer and reader, AES-256, chunked commands |
+| `src-tauri/gen/android/.../BackupFilePlugin.kt` | SAF create and open, cache ↔ URI copy, free space |
 
-`backup.js` and `restore.js` being UI-free and Tauri-free is what makes the hard parts (the conflict planner especially) testable against fixtures with no real DB or zip involved.
-
----
+`backup.js` and `restore.js` have no UI or Tauri, so the planner is tested against
+fixtures without a database or zip.
 
 ## 11. Known limits
 
-- Foreground-only, like AI recognition's job queue — no background progress.
-- The staleness thresholds (30 days, 10%/10 notes) are a starting guess, not a measured one.
-- Fingerprinting for "does this need re-backing-up" doesn't exist; freshness is corpus-size-based, not content-hash-based — a user could rewrite every note's content without growing the count and get no nudge.
-- No visual marker yet distinguishes restore-displaced recycle-bin entries from genuinely user-deleted ones beyond the completion dialog's one-time count.
-- Android, overwriting an existing document: SAF has no write-then-rename, so if the final cache → document copy fails midway, the old backup in that document is already damaged. It is not deleted, though, so a provider's version history can still recover it. Most providers never hand back an existing document from `ACTION_CREATE_DOCUMENT` (they create "name (1).zip" instead).
-- A run killed outright (process crash, power loss) leaves `{name}.zip.partial` beside the destination. It is never mistaken for a backup (wrong extension), but it is not cleaned up automatically.
-- "Replace everything" leaves a partial corpus if apply fails or is cancelled after the purge (see §5.6). The progress dialog still offers Cancel during that phase.
-- The quota-style protections in place elsewhere in the app (e.g. AI usage caps) don't apply here; there's no limit on backup frequency or size beyond the ceilings in §8.
+- Foreground only.
+- The staleness thresholds (30 days, 10 % / 10 notes) are a guess.
+- Freshness counts notes, not content: rewriting every note gives no nudge.
+- Displaced notes have no marker in the recycle bin beyond the completion count.
+- Android, overwriting an existing document: SAF has no write-then-rename, so a copy
+  failing midway damages the old backup (not deleted; a provider's version history may
+  recover it). Most providers create "name (1).zip" instead.
+- A killed run leaves `{name}.zip.partial` (never mistaken for a backup, not cleaned up).
+- "Replace everything" leaves partial data if apply fails or is cancelled after the purge.
+- No limit on backup frequency or size beyond the §8 ceilings.

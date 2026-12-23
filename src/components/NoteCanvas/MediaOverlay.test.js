@@ -17,6 +17,7 @@ describe("MediaOverlay", () => {
     callbacks = {
       onDelete: vi.fn(),
       onCrop: vi.fn(),
+      onFitToPage: vi.fn(),
       onToFront: vi.fn(),
       onToBack: vi.fn(),
     };
@@ -64,6 +65,17 @@ describe("MediaOverlay", () => {
     const cropBtn = container.querySelector("#media-crop-btn");
     fireEvent.click(cropBtn);
     expect(callbacks.onCrop).toHaveBeenCalledWith("m1");
+
+    // Re-show overlay and click Fit to Page
+    overlay.show(mediaItem, 1, 0, 0, { left: 0, top: 0, width: 800, height: 600 });
+    fireEvent.click(optionBtn);
+    const fitPageBtn = container.querySelector("#media-fit-page-btn");
+    fireEvent.click(fitPageBtn);
+    expect(callbacks.onFitToPage).toHaveBeenCalledWith("m1");
+    expect(overlay.menu.classList.contains("note-canvas-toolbar__options-dialog--open")).toBe(
+      false,
+    );
+    expect(overlay.element.classList.contains("note-canvas__media-overlay--visible")).toBe(true);
   });
 
   it("closes menu when clicking outside", () => {

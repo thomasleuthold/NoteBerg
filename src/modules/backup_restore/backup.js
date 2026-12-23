@@ -41,6 +41,7 @@ import {
   getNote,
   getSetting,
   getStorageStats,
+  isUnreadableFileError,
   setSetting,
 } from "../storage.js";
 import { getMediaPath, getNotebookPath, getNotePath, toRootRelativePath } from "../storagePaths.js";
@@ -217,7 +218,16 @@ export async function runBackup(archive, options = {}) {
     // are missing.
     for (const fileId of collectNoteFileIds(note)) {
       checkCancelled();
-      const blob = await getFile(fileId);
+      let blob;
+      try {
+        blob = await getFile(fileId);
+      } catch (error) {
+        // Encrypted with another key, or damaged: no backup could ever hold it, and it
+        // must not cost the backup of everything else. A locked app still throws.
+        if (!isUnreadableFileError(error)) throw error;
+        console.warn(`[Backup] Unreadable local file ${fileId} for note ${note.id}, skipping`);
+        continue;
+      }
       if (!blob) {
         // Id only — never log content.
         console.warn(`[Backup] Missing local file ${fileId} for note ${note.id}, skipping`);

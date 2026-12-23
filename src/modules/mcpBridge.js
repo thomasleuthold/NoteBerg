@@ -22,14 +22,12 @@
  * entirely (see isMcpSupportedPlatform() in main.js).
  */
 
-import {
-  deriveTaskLabel,
-  extractTasksFromNote,
-  searchAllNotes,
-} from "../components/overviewMode.js";
+import { deriveTaskLabel, extractTasksFromNote } from "../components/overviewMode.js";
 import { fileToDataUrl } from "../utils/imageUtils.js";
 import { drawStroke, getStrokeBounds, getThemePalette } from "../utils/noteRenderer.js";
 import { exportNoteToPdf } from "./pdfExport.js";
+import { pdfFiles } from "./pdfPageList.js";
+import { searchNotes } from "./search/searchNotes.js";
 import {
   deleteSecureCredential,
   getSecureCredential,
@@ -53,6 +51,9 @@ const MCP_ENABLED_KEY = "mcp_enabled";
 // + id, never alongside the name (see DESIGN.md §2a).
 const MCP_TOKENS_KEY = "mcp_tokens";
 const MCP_TOKEN_CREDENTIAL_PREFIX = "mcp_token_";
+// search_notes answers with what it has found by then; must stay below
+// BRIDGE_TIMEOUT in mcp.rs (10 s), after which the client gets an error instead
+const SEARCH_DEADLINE_MS = 8000;
 
 /**
  * `get_note` format handlers. Each receives the full merged+decrypted note
@@ -193,13 +194,15 @@ function uint8ArrayToBase64(bytes) {
 /**
  * Every binary attachment a note can carry, unified into one list. A note has
  * three separate channels — images (note.media[]), audio recordings
- * (note.recordings[]), and a single imported PDF (note.pdfSource, one fileId,
- * not an array). `pdf-page` entries in note.media[] are excluded: they are
- * bitmap renders of the *same* PDF (they share pdfSource's fileId — see
- * NoteCanvas.js's dedup-by-fileId comment), not separate attachments; the
- * single `kind: "pdf"` entry below already covers that content, and returning
- * the original PDF is strictly better for a client than a flattened page image
- * (real text/structure vs. a raster it would have to OCR).
+ * (note.recordings[]), and its imported PDFs (the files its `pdf-page` items
+ * show: the first is note.pdfSource, pages added from other PDFs bring more;
+ * pdf_pages_design.md §3). `pdf-page` entries themselves are excluded: they are
+ * pages of those files, not separate attachments; one `kind: "pdf"` entry per
+ * file covers that content (id "pdf" for the first, "pdf-2", ... for the
+ * others, pdfPageList.pdfFiles), and returning the original PDF is strictly
+ * better for a client than a flattened page image (real text/structure vs. a
+ * raster it would have to OCR). A file is returned whole, including pages the
+ * note no longer shows (DESIGN §5.5).
  */
 function listAttachments(note) {
   // Note: media.type is the canvas-placement kind ("image" vs "pdf-page"),
@@ -214,7 +217,11 @@ function listAttachments(note) {
     .filter((r) => !r.deleted)
     .map(({ id, name, duration }) => ({ id, kind: "recording", name, duration }));
 
-  const pdf = note.pdfSource ? [{ id: "pdf", kind: "pdf", name: "Imported PDF" }] : [];
+  const pdf = pdfFiles(note, note.media).map(({ id }, i) => ({
+    id,
+    kind: "pdf",
+    name: i === 0 ? "Imported PDF" : `Imported PDF ${i + 1}`,
+  }));
 
   return [...images, ...recordings, ...pdf];
 }
@@ -227,14 +234,15 @@ function listAttachments(note) {
  * (image/audio/resource), it never decides *what* to fetch.
  */
 async function fetchAttachment(note, attachmentId) {
-  if (attachmentId === "pdf") {
-    if (!note.pdfSource) throw new Error("This note has no imported PDF");
-    const blob = await getFile(note.pdfSource);
+  const pdfFile = pdfFiles(note, note.media).find((f) => f.id === attachmentId);
+  if (attachmentId === "pdf" && !pdfFile) throw new Error("This note has no imported PDF");
+  if (pdfFile) {
+    const blob = await getFile(pdfFile.fileId);
     if (!blob) throw new Error("PDF file not found");
     const dataUrl = await fileToDataUrl(blob);
     return {
       __mcp_content_kind: "resource",
-      uri: `noteberg://note/${note.id}/pdf`,
+      uri: `noteberg://note/${note.id}/${pdfFile.id}`,
       mimeType: "application/pdf",
       blob: dataUrlToBase64(dataUrl),
     };
@@ -396,19 +404,43 @@ const TOOL_HANDLERS = {
 
   search_notes: async ({ query } = {}) => {
     if (!query) throw new Error("search_notes requires a query");
-    const results = await searchAllNotes(query);
+    // The text of a PDF that was never read may take longer than a client waits.
+    // What is read until then is stored, so asking again gets further.
+    const found = new Map();
+    const stop = new AbortController();
+    let timer;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        stop.abort();
+        resolve({ complete: false });
+      }, SEARCH_DEADLINE_MS);
+    });
+    const search = searchNotes(query, {
+      signal: stop.signal,
+      onResult: (result) => found.set(result.note.id, result),
+    });
+    let outcome;
+    try {
+      outcome = await Promise.race([search, deadline]);
+    } finally {
+      clearTimeout(timer);
+      search.catch(() => {}); // a late failure after the deadline concerns nobody
+    }
     // Trim to a lightweight summary — the full note (content/strokes/recognition)
     // can be large; a client that wants details calls get_note with the id.
-    // modified is free here too — note is already the fetched object.
-    return results.map(({ note, contentMatch, recognitionMatch, pdfMatch }) => ({
-      id: note.id,
-      notebookId: note.notebookId,
-      title: note.title,
-      modified: note.modified,
-      contentMatch,
-      recognitionMatch,
-      pdfMatch,
-    }));
+    const results = (outcome.results ?? [...found.values()]).map(
+      ({ note, titleMatch, contentMatch, recognitionMatch, pdfMatch }) => ({
+        id: note.id,
+        notebookId: note.notebookId,
+        title: note.title,
+        modified: note.modified,
+        titleMatch,
+        contentMatch,
+        recognitionMatch,
+        pdfMatch,
+      }),
+    );
+    return { complete: outcome.complete, results };
   },
 
   get_task_markers: async ({ notebook_id } = {}) => getTaskMarkers(notebook_id),

@@ -55,6 +55,7 @@
       "placeholder": "노트 검색...",
       "button": "검색",
       "searching": "검색 중...",
+      "readingPdf": "PDF {{pdf}}/{{pdfs}} 읽는 중, {{page}}/{{pages}}페이지",
       "noResults": "검색과 일치하는 노트를 찾을 수 없습니다.",
       "clearTitle": "검색 지우기",
       "foundInText": "텍스트에서 찾음",
@@ -126,7 +127,9 @@
       "about": "정보",
       "aiProvider": "AI 액세스",
       "backup": "백업",
-      "tasks": "작업"
+      "tasks": "작업",
+      "syncProvider": "동기화 서비스",
+      "cloud": "{{service}} 동기화"
     },
     "appearance": {
       "theme": "테마",
@@ -159,7 +162,7 @@
     },
     "security": {
       "encryptLocal": "로컬 데이터 암호화",
-      "encryptLocalDesc": "이 기기에 로컬로 저장된 노트를 암호화합니다"
+      "encryptLocalDesc": "이 기기에 있는 노트의 내용을 PDF, 이미지, 녹음을 포함하여 암호화합니다. 제목은 암호화되지 않습니다."
     },
     "sharing": {
       "descApp": "다른 Nextcloud 사용자와 노트북을 공유하고 함께 작업합니다. 끄면 공유받은 노트북이 이 브라우저에서 숨겨지며, 삭제되는 것은 없습니다.",
@@ -328,7 +331,7 @@
       "searchAllPlaceholder": "모든 모델 검색…"
     },
     "mcp": {
-      "windowsOnly": "MCP 서버는 Windows 앱에서만 사용할 수 있습니다.",
+      "desktopOnly": "MCP 서버는 데스크톱 앱에서만 사용할 수 있습니다.",
       "enableLabel": "MCP 서버 활성화",
       "enableDesc": "AI 어시스턴트(예: Claude Desktop)가 로컬 토큰 보호 연결을 통해 노트북과 노트를 읽을 수 있도록 합니다. 기본값은 꺼짐입니다.",
       "statusLabel": "상태",
@@ -402,7 +405,7 @@
       "resetPasswordDesc": "마스터 암호와 암호화 키를 지웁니다. 새 암호를 설정해야 합니다.",
       "resetPasswordBtn": "마스터 암호 재설정",
       "resetPasswordConfirmTitle": "마스터 암호 재설정",
-      "resetPasswordConfirmMsg": "⚠️ 이 작업은 마스터 암호와 암호화 키를 지웁니다.<br><br>재설정 후 암호화를 사용하려면 새 마스터 암호를 설정해야 합니다.<br><br><strong>참고:</strong> 암호화된 노트는 계속 암호화된 상태로 남으며, 원래 암호 없이는 복호화할 수 없습니다.",
+      "resetPasswordConfirmMsg": "⚠️ 이 작업은 마스터 암호와 암호화 키를 지웁니다.<br><br>재설정 후 암호화를 사용하려면 새 마스터 암호를 설정해야 합니다.<br><br><strong>참고:</strong> 노트와 파일은 먼저 복호화됩니다. 앱이 시스템에서 현재 암호를 읽을 수 없으면 복구할 수 없습니다.",
       "resetPasswordConfirmBtn": "암호 재설정",
       "resetPasswordSuccessTitle": "마스터 암호가 재설정되었습니다",
       "resetPasswordSuccessMsg": "✓ 마스터 암호가 지워졌습니다. 이제 암호화를 활성화하여 새 암호를 설정할 수 있습니다.",
@@ -436,8 +439,8 @@
     },
     "encryption": {
       "enabledLocalTitle": "암호화 활성화됨",
-      "enabledLocalMsg": "✓ 마스터 암호가 생성되고 로컬 데이터 암호화가 활성화되었습니다. 새 노트는 암호화됩니다.",
-      "disabledLocalMsg": "로컬 데이터 암호화가 비활성화되었습니다. 이미 암호화된 노트는 계속 암호화된 상태로 유지됩니다.",
+      "enabledLocalMsg": "✓ 로컬 데이터 암호화가 활성화되었습니다. 기존 노트와 파일을 백그라운드에서 암호화하고 있습니다.",
+      "disabledLocalMsg": "로컬 데이터 암호화가 비활성화되었습니다. 암호화된 노트와 파일을 백그라운드에서 복호화하고 있습니다.",
       "updatedTitle": "암호화 설정이 업데이트되었습니다"
     },
     "help": {
@@ -451,6 +454,10 @@
       "intro": "한 번만 설정하면 모든 AI 기능에서 사용할 수 있습니다.",
       "providerLabel": "제공자",
       "providerDesc": "이 기기가 사용할 수 있는 AI 서비스",
+      "allowHttpLabel": "일반 HTTP 허용",
+      "allowHttpDesc": "일반 http로 연결되는 엔드포인트(예: 로컬 네트워크의 모델 서버)를 허용합니다. 통신이 암호화되지 않습니다. 기본값은 꺼짐입니다.",
+      "allowHttpOffStoredEndpoint": "저장된 엔드포인트가 원격 호스트에 암호화되지 않은 http를 사용하므로 https로 전환하거나 이 옵션을 다시 켤 때까지 거부됩니다.",
+      "allowHttpSaveFailed": "이 설정을 저장할 수 없습니다. 다시 시도해 주세요.",
       "providerNone": "설정되지 않음",
       "providerOpenAi": "OpenAI 호환(LM Studio, Ollama, 클라우드 API)",
       "providerReplicate": "Replicate",
@@ -484,6 +491,83 @@
       "enablePrioritiesDesc": "작업 마커에 우선순위 수준을 설정할 수 있도록 허용합니다",
       "defaultSort": "기본 작업 정렬",
       "defaultSortDesc": "마커 개요 탭의 초기 정렬 순서"
+    },
+    "syncProvider": {
+      "label": "동기화 대상",
+      "desc": "노트를 동기화할 서비스를 선택하세요. 한 번에 하나만 사용됩니다.",
+      "switchTitle": "동기화 서비스를 변경할까요?",
+      "switchMsg": "이제부터 노트가 {{name}}와(과) 동기화됩니다. 첫 동기화에서 모든 항목이 업로드됩니다. 이전 서비스의 데이터는 그대로 유지됩니다.",
+      "switchBtn": "변경",
+      "switchFailed": "동기화 서비스를 변경하지 못했습니다",
+      "cloudLimits": "노트북 공유와 열려 있는 노트의 실시간 동기화는 Nextcloud에서만 사용할 수 있습니다."
+    },
+    "cloud": {
+      "connectLabel": "{{service}}에 연결",
+      "connectDesc": "{{company}} 계정으로 로그인하세요. NoteBerg는 {{service}}의 전용 폴더에만 접근합니다.",
+      "signIn": "{{company}}로 로그인",
+      "signInAgain": "다시 로그인",
+      "reauthLabel": "다시 로그인",
+      "reauthDesc": "로그인이 만료되었거나 취소되었습니다. 동기화를 계속하려면 다시 로그인하세요.",
+      "cancel": "취소",
+      "waitingForBrowser": "브라우저에서 로그인하기를 기다리는 중…",
+      "signInCancelled": "로그인이 취소되었습니다",
+      "connected": "{{service}}에 연결됨",
+      "setupLabel": "암호 문구로 노트 보호",
+      "setupDesc": "노트는 {{service}}로 전송되기 전에 이 기기에서 암호화됩니다. 암호 문구를 정하세요. 기기마다 한 번만 입력합니다.",
+      "noRecovery": "잊어버린 암호 문구는 복구할 수 없으며, 없으면 동기화된 노트를 읽을 수 없습니다.",
+      "passphraseLabel": "암호 문구",
+      "passphraseConfirmLabel": "암호 문구 다시 입력",
+      "setupBtn": "암호 문구 설정",
+      "passphraseTooShort": "암호 문구는 {{min}}자 이상이어야 합니다.",
+      "passphraseMismatch": "두 입력이 서로 다릅니다.",
+      "joinLabel": "암호 문구를 입력하세요",
+      "joinDesc": "이 {{service}} 폴더의 노트는 암호화되어 있습니다. 첫 번째 기기에서 정한 암호 문구를 입력하세요.",
+      "joinBtn": "잠금 해제",
+      "wrongPassphrase": "암호 문구가 올바르지 않습니다.",
+      "blockedLabel": "이 폴더는 사용할 수 없습니다",
+      "blockedDesc": "{{service}}의 NoteBerg 폴더에 NoteBerg가 암호화하지 않은 데이터가 이미 있습니다. {{service}}에서 그 폴더를 삭제하거나, 로그아웃하고 다른 계정을 사용하세요.",
+      "unknownLabel": "{{service}}에 연결할 수 없습니다",
+      "unknownDesc": "NoteBerg가 폴더를 확인하지 못했습니다. 연결을 확인하고 다시 시도하세요.",
+      "retry": "다시 시도",
+      "encryptedNote": "노트는 이 기기를 떠나기 전에 암호화됩니다.",
+      "syncNow": "지금 동기화",
+      "syncing": "동기화 중…",
+      "syncComplete": "완료: 업로드 {{uploaded}}개, 다운로드 {{downloaded}}개, 충돌 {{conflicts}}개",
+      "syncSkipped": "동기화를 건너뛰었습니다",
+      "syncFailed": "동기화 실패: {{message}}",
+      "testBtn": "연결 테스트",
+      "testing": "테스트 중…",
+      "testOk": "{{email}}(으)로 연결됨",
+      "step": {
+        "signin": "로그인",
+        "reach": "{{service}} 연결",
+        "folder": "앱 폴더",
+        "encryption": "암호 문구"
+      },
+      "signOut": "로그아웃",
+      "signOutConfirm": "이 기기에서 {{service}} 로그아웃할까요? 노트는 이 기기와 {{service}}에 그대로 남습니다. 암호화되어 있다면 다시 연결할 때 암호문이 필요합니다.",
+      "chooseLabel": "{{service}}의 노트를 암호화할까요?",
+      "chooseDesc": "노트를 {{service}}에 어떻게 저장할지 선택하세요. 한 번만 정하면 모든 기기에 적용됩니다.",
+      "optEncrypt": "노트 암호화 (권장)",
+      "optEncryptDesc": "노트는 전송 전에 이 기기에서 암호화되므로 {{company}}가 읽을 수 없습니다. 암호문은 기기마다 한 번 입력하며, 잊어버린 암호문은 복구할 수 없습니다.",
+      "optPlain": "암호화하지 않음",
+      "optPlainDesc": "노트가 그대로 {{service}}에 저장됩니다. 기억할 암호문이 없고, {{service}}에서 파일을 읽을 수 있습니다.",
+      "plainWarning": "동기화하는 모든 내용을 모든 기기분까지 {{company}}가 읽을 수 있습니다. 나중에 바꾸려면 {{service}}의 NoteBerg 폴더를 삭제하고 다시 동기화해야 합니다.",
+      "setupPlainBtn": "암호화 없이 동기화",
+      "joinPlainLabel": "이 폴더는 암호화되어 있지 않습니다",
+      "joinPlainDesc": "{{service}}의 NoteBerg 폴더는 첫 번째 기기에서 암호화 없이 설정되었습니다. 이 기기도 그 선택을 따라 노트를 그대로 {{service}}에 저장합니다.",
+      "joinPlainBtn": "암호화 없이 계속",
+      "plainNote": "노트가 암호화 없이 {{service}}에 저장됩니다.",
+      "scopeMissing": "{{service}}에 대한 액세스가 허용되지 않았습니다. 다시 로그인하고 NoteBerg가 자체 저장 공간을 사용할 수 있도록 하는 권한을 선택하세요.",
+      "notConfigured": "이 NoteBerg 빌드는 {{service}}에 로그인할 수 없습니다. 빌드에 필요한 설정이 없습니다."
+    },
+    "onedrive": {
+      "advanced": "고급: 자체 앱 등록 사용",
+      "advancedDesc": "자체 Microsoft 앱 등록이 필요한 조직용입니다. 비워 두면 NoteBerg의 등록을 사용합니다. 모든 기기에서 같은 등록을 써야 합니다.",
+      "clientIdLabel": "애플리케이션(클라이언트) ID",
+      "authorityLabel": "테넌트(ID 또는 도메인)",
+      "saveConfig": "저장",
+      "configSaved": "저장했습니다. 다음 로그인부터 적용됩니다."
     }
   },
   "modals": {
@@ -561,8 +645,8 @@
       "titleMigration": "🔒 데이터 보호하기",
       "titleNew": "🔒 마스터 암호 만들기",
       "migrationHeading": "보안을 강화하고 있습니다!",
-      "migrationDesc": "데이터를 암호화로 보호하려면 마스터 암호를 만들어 주세요. 기존 데이터는 자동으로 암호화됩니다.",
-      "description": "마스터 암호는 모든 데이터를 암호화합니다. 기억할 수 있는 강력한 암호를 선택하세요.",
+      "migrationDesc": "노트의 내용을 암호화하려면 마스터 암호를 만들어 주세요. 기존 노트와 파일은 자동으로 암호화됩니다. 제목은 암호화되지 않습니다.",
+      "description": "마스터 암호는 PDF, 이미지, 녹음을 포함한 노트의 내용을 암호화합니다. 제목은 암호화되지 않습니다. 기억할 수 있는 강력한 암호를 선택하세요.",
       "passwordLabel": "마스터 암호",
       "passwordPlaceholder": "마스터 암호를 입력하세요",
       "confirmLabel": "암호 확인",
@@ -721,6 +805,7 @@
     "media": {
       "select": "선택",
       "crop": "자르기",
+      "fitToPage": "페이지에 맞추기",
       "sendToFront": "맨 앞으로",
       "sendToBack": "맨 뒤로",
       "delete": "삭제"
@@ -742,8 +827,6 @@
     },
     "pdf": {
       "delete": "PDF 삭제",
-      "deleteConfirmTitle": "PDF 삭제",
-      "deleteConfirmMsg": "PDF 문서를 제거하시겠습니까? 모든 페이지가 제거됩니다.",
       "exportError": "PDF 내보내기 실패",
       "importError": "PDF 가져오기 실패",
       "exportProgressTitle": "PDF 내보내는 중",
@@ -799,6 +882,50 @@
       "resize": "끌어서 너비 변경",
       "toolbarHint": "텍스트를 탭하거나, 페이지를 탭해 새로 시작하세요",
       "options": "텍스트 상자 옵션"
+    },
+    "pages": {
+      "buttonTitle": "페이지",
+      "menuDeletePage": "이 페이지 삭제",
+      "menuInsertBlank": "이 페이지 뒤에 빈 페이지 삽입",
+      "menuAddFromPdf": "이 페이지 뒤에 PDF에서 페이지 추가",
+      "menuPages": "페이지...",
+      "dialogTitle": "페이지",
+      "deleteSelected": "삭제",
+      "addFromPdf": "PDF에서...",
+      "addBlank": "빈 페이지...",
+      "targetLabel": "삽입 위치",
+      "targetStart": "처음",
+      "targetEnd": "끝",
+      "targetAfter": "{{n}}페이지 뒤",
+      "selectionCount_one": "{{count}}개 선택됨",
+      "selectionCount_other": "{{count}}개 선택됨",
+      "pageLabel": "{{n}}페이지",
+      "blankLabel": "빈 페이지",
+      "blankTitle": "빈 페이지 삽입",
+      "size": "크기",
+      "sizeA4": "A4",
+      "sizeLetter": "레터",
+      "orientation": "방향",
+      "portrait": "세로",
+      "landscape": "가로",
+      "insert": "삽입",
+      "selectTitle": "PDF에서 페이지 추가",
+      "selectAll": "모두",
+      "selectNone": "없음",
+      "add": "추가",
+      "resultRemoved_one": "{{count}}페이지를 제거했습니다",
+      "resultRemoved_other": "{{count}}페이지를 제거했습니다",
+      "resultBlanked_one": "내용이 있어 {{count}}페이지를 빈 페이지로 남겼습니다",
+      "resultBlanked_other": "내용이 있어 {{count}}페이지를 빈 페이지로 남겼습니다",
+      "resultKept_one": "내용이 있어 빈 페이지 {{count}}개를 남겼습니다",
+      "resultKept_other": "내용이 있어 빈 페이지 {{count}}개를 남겼습니다",
+      "refusedTitle": "페이지가 변경되지 않았습니다",
+      "refusedRecognition": "AI 인식이 이 노트를 처리하는 동안에는 페이지를 변경할 수 없습니다.",
+      "undoHasContent": "추가한 페이지에 내용이 있어 제거할 수 없습니다. 먼저 페이지의 내용을 지우세요.",
+      "closedByChange": "다른 기기에서 페이지가 변경되었습니다. 페이지를 다시 열어 확인하세요.",
+      "helpDeleted": "삭제한 페이지는 저장된 PDF 파일 안에 남아 있습니다. 내용이 있는 페이지는 빈 페이지가 되며, 비운 뒤 다시 삭제하세요.",
+      "formatLabel": "페이지 형식",
+      "formatHelp": "노트에 PDF가 없는 동안 페이지 나누기, 내보내기, 인식에 사용됩니다. 잉크는 이동하지 않습니다."
     }
   },
   "recycleBin": {
@@ -859,7 +986,7 @@
     "progress": "{{current}} / {{total}}",
     "welcome": {
       "title": "환영합니다",
-      "body": "변경 사항은 작업 중에 자동으로 저장됩니다——저장 버튼이 없습니다. 노트를 닫으면 동기화를 설정한 경우 Nextcloud에도 동기화됩니다."
+      "body": "변경 사항은 작업 중에 자동으로 저장됩니다——저장 버튼이 없습니다. 노트를 닫으면 동기화를 설정한 경우 함께 동기화됩니다."
     },
     "pan": {
       "title": "이동 및 확대",
@@ -900,6 +1027,10 @@
     "firstTextBox": {
       "title": "텍스트 상자",
       "body": "페이지를 탭하면 그 위치에 텍스트 상자가 생깁니다. 위쪽 막대를 끌어 이동하고, 오른쪽 가장자리를 끌어 너비를 바꿉니다. 텍스트 바로 아래를 탭하면 이어서 씁니다."
+    },
+    "firstPages": {
+      "title": "페이지",
+      "body": "이 버튼은 보고 있는 PDF 페이지에 속합니다. 페이지를 삭제하거나, 그 뒤에 빈 페이지나 다른 PDF의 페이지를 삽입하거나, 페이지를 열어 모두 볼 수 있습니다. 내용이 있는 페이지를 삭제하면 완전히 제거되지 않고 빈 페이지가 되며, 모든 변경은 실행 취소할 수 있습니다. 여러 기기에서 동기화하는 경우 편집한 PDF가 올바르게 표시되고 내보내지도록 모든 기기를 0.5.45 이상으로 업데이트하세요."
     }
   },
   "backup": {
@@ -1149,5 +1280,26 @@
     "deletedByOwner": {
       "notice": "소유자가 이 노트를 삭제했습니다. 작성한 내용은 소유자의 휴지통에 노트와 함께 보관됩니다."
     }
+  },
+  "syncProgress": {
+    "listing": "서버 내용을 확인하는 중…",
+    "downloading": "다운로드 중 {{done}}/{{total}} · 전체 {{percent}}%",
+    "checking": "노트 확인 중 {{done}}/{{total}} · 전체 {{percent}}%",
+    "comparing": "서버와 비교 중 {{done}}/{{total}} · 전체 {{percent}}%",
+    "uploading": "업로드 중 {{done}}/{{total}} · 전체 {{percent}}%",
+    "saving": "저장 중 {{done}}/{{total}} · 전체 {{percent}}%"
+  },
+  "storageWarning": {
+    "writeFailedFull": "최근 변경 사항을 저장하지 못했습니다. 이 기기의 저장 공간이 가득 찼습니다. 공간을 확보하세요. 저장이 다시 가능해질 때까지 이 메시지가 표시됩니다.",
+    "writeFailedError": "저장소 오류로 최근 변경 사항을 저장하지 못했습니다. 저장이 다시 가능해질 때까지 이 메시지가 표시됩니다.",
+    "lowSpace": "이 기기의 저장 공간이 거의 가득 찼습니다. 변경 사항을 계속 저장할 수 있도록 공간을 확보하세요.",
+    "dismiss": "닫기"
+  },
+  "rating": {
+    "title": "NoteBerg가 도움이 되시나요?",
+    "message": "NoteBerg는 광고 없는 무료 오픈 소스 앱입니다. Google Play 평가는 다른 사람들이 앱을 찾는 데 도움이 됩니다. 잠시 시간을 내어 평가해 주시면 정말 감사하겠습니다.",
+    "rateNow": "지금 평가하기",
+    "later": "나중에 알림",
+    "never": "다시 묻지 않기"
   }
 }

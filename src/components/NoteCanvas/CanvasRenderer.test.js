@@ -105,6 +105,19 @@ describe("CanvasRenderer", () => {
     vi.restoreAllMocks();
   });
 
+  it("draws nothing once destroyed: a page that loads after the note closed must not throw", () => {
+    vi.useFakeTimers();
+    try {
+      renderer.destroy();
+      // A PDF page finishing its load after the note was closed asks for a redraw
+      renderer._schedulePdfQueueCheck();
+      expect(() => vi.advanceTimersByTime(200)).not.toThrow();
+      expect(() => renderer.forceRedraw()).not.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("initializes canvases", () => {
     expect(viewportElement.querySelectorAll("canvas")).toHaveLength(2);
     expect(renderer.canvas).toBeTruthy();

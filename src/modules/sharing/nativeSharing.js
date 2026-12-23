@@ -3,7 +3,7 @@
  * local notebook records, and discovery runs at the start of every sync.
  */
 
-import { createDavOps, getCurrentUserIdentity } from "../nextcloudSync.js";
+import { getCurrentUserIdentity } from "../nextcloudSync.js";
 import {
   discardLocalChanges,
   getAllNotebooksForSync,
@@ -14,6 +14,7 @@ import {
   saveNotebook,
 } from "../storage.js";
 import { markShareEnded } from "../storagePaths.js";
+import { createDavOps } from "../sync_providers/nextcloud/nextcloudProvider.js";
 import { setInvitations } from "./invitations.js";
 import * as ocs from "./nextcloudShares.js";
 import { SHARE_REFRESH_INTERVAL_MS } from "./refreshInterval.js";

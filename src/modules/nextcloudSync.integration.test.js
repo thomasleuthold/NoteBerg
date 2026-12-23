@@ -14,6 +14,7 @@ import { decryptObject } from "./encryption.js";
 import { getEncryptionKey, isAppUnlocked } from "./masterPassword.js";
 import { fullSync } from "./nextcloudSync.js";
 import { saveNote } from "./storage.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
 
 // --- Mocks ---
 
@@ -58,6 +59,11 @@ vi.mock("./storage.js", async (importOriginal) => {
     ...actual,
     saveFile: vi.fn(() => Promise.resolve("file-id")),
     getFile: vi.fn(() => Promise.resolve(new Blob(["test"], { type: "text/plain" }))),
+    // The type and size of what getFile gives, as storage.js reads them without the content
+    getFileInfo: vi.fn(async (id) => {
+      const blob = await (await import("./storage.js")).getFile(id);
+      return blob ? { type: blob.type, size: blob.size } : null;
+    }),
     checkFileExists: vi.fn(() => Promise.resolve(false)),
     deleteFile: vi.fn(() => Promise.resolve()),
     permanentlyDeleteNote: vi.fn(),
@@ -80,6 +86,7 @@ describe("Nextcloud Sync Integration (multi-device / multi-cycle)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSecureStorage.clear();
+    resetNextcloudAuthForTests();
     mockNoteStore.clear();
     mockServer = new MockWebDAVServer();
     wireMockServer(fetch, mockServer);

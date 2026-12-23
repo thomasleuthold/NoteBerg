@@ -4,7 +4,7 @@ NoteBerg can expose your notebooks to AI assistants (Claude Desktop, and any oth
 
 > **Status: early / read-only.** Notebooks and notes can be listed and searched, task markers can be listed, and a note's content can be read in several formats (typed text, recognized handwriting, raw strokes, attached images/audio/PDF, a rendered handwriting image, or a full PDF export). Notebooks and notes are also browsable as MCP resources. Any write actions (adding notes, images, strokes) are not implemented yet. See [Current limitations](#current-limitations) below.
 
-> **Windows only.** The MCP server is part of the NoteBerg desktop app on Windows. It is not available in the Android app or the Nextcloud app.
+> **Desktop only.** The MCP server is part of the NoteBerg desktop app on Windows and Linux. It is not available in the Android app or the Nextcloud app (and there is no macOS app yet).
 
 ## What this is (and isn't)
 
@@ -17,7 +17,7 @@ NoteBerg can expose your notebooks to AI assistants (Claude Desktop, and any oth
 
 ## 1. Enable the MCP server in NoteBerg
 
-1. Open NoteBerg (Windows desktop app).
+1. Open NoteBerg (desktop app).
 2. Go to **Settings → MCP Server (AI Integration)** (this section appears right after "Handwriting Recognition").
 3. Toggle **Enable MCP server** on.
 4. Click **Generate new token**, give it a name (e.g. "Claude Desktop") so you can recognize it later, and confirm. The token is shown only this once — NoteBerg tries to copy it to your clipboard automatically, and there's also a **Copy** button next to it if that fails or you need to copy it again. Save it somewhere safe (e.g. a password manager) before closing the dialog. If you lose it, revoke it and generate a new one.
@@ -119,7 +119,7 @@ Once connected, an MCP client can call these tools (all read-only today):
 | `list_notebooks` | Lists your notebooks (title, description, color, timestamps, note count, most recently edited note). |
 | `list_notes` | Lists notes in one notebook, or across all of them (title, tags, timestamps, whether the note has handwriting/typed text/recognized text, and its attachments). |
 | `get_note` | Reads one note's content — you (or the AI) choose the format: metadata only, typed text as HTML, recognized handwriting text, recognized words with positions, raw pen strokes, a rendered image of just the handwriting, a full PDF export, a list of attachments, or one specific attachment (image/audio/PDF). |
-| `search_notes` | Searches typed text, recognized handwriting, and extracted PDF text across all notes (supports `*`/`?` wildcards). |
+| `search_notes` | Searches titles, typed text, recognized handwriting, and PDF text across all notes (supports `*`/`?` wildcards and "quoted phrases"). Returns `{ complete, results }`. With `complete: false`, large PDFs were still being read after 8 seconds and results may be missing: asking again gets further. |
 | `get_task_markers` | Lists checkbox/task items across notes (checked state, a best-effort text label, which note and notebook it's in). |
 | `get_task_marker_image` | Renders one unresolved handwritten task as an image, when automatic handwriting recognition couldn't produce readable text for it. |
 
@@ -129,7 +129,7 @@ Nothing here can modify, delete, or create anything in NoteBerg — every one of
 
 ## Reviewing MCP access
 
-Settings → MCP Server also has an **access log**, on by default, recording every request made through the MCP connection: which tool was called, its arguments, which named token made the call, success/failure, and how long it took. This is separate from the general debug logs elsewhere in Settings, and clearing those doesn't affect it.
+Settings → MCP Server also has an **access log**, on by default, recording every request made through the MCP connection: which tool was called, its arguments, which named token made the call, success/failure, and how long it took. With **Encrypt Local Data** on, the arguments and error messages are stored encrypted, as they can tell what your notes are about; a call made while the app is locked is logged without its arguments. This is separate from the general debug logs elsewhere in Settings, and clearing those doesn't affect it.
 
 - **View access log** opens a paginated table of recorded activity.
 - **Clear access log** permanently deletes the recorded history (separate action from turning logging off).
@@ -161,8 +161,7 @@ If this happens, there isn't a reliable client-side workaround today beyond retr
 - **`note_pdf` may not work in Claude Desktop today**, and **image results (`strokes_images`, `get_task_marker_image`) may show as `[image]` placeholder text instead of rendering** — see the two Known issues above. Both are confirmed client-side gaps, not NoteBerg server bugs.
 - **The `recording` kind of `get_note`'s `attachment`/`attachments_list` formats has an unreliable MIME type** — the audio bytes are valid, but the reported format label may be wrong, which can make a client reject or mishandle it. Images and PDFs are unaffected.
 - **The access log only records tool calls made with a valid token — not rejected connection attempts** (wrong token, or a request that arrives while the server is disabled). A rejected attempt is refused before it ever reaches the log — it doesn't leak any data, but it also currently leaves no trace to review.
-- **Windows only**, and only while the NoteBerg desktop app is running.
-- **No macOS/Linux desktop support yet** — the underlying design allows for it later, but it isn't built.
+- **Desktop app only** (Windows, Linux), and only while it is running.
 - The `mcp-remote` bridge is a third-party community package, not something NoteBerg publishes or controls. It's the same pattern other long-running-app MCP integrations use (e.g. Blender's), but if this feature matures, NoteBerg may eventually publish its own small bridge instead.
 
 For the full design rationale and security model, see [documentation/mcp_design.md](mcp_design.md).

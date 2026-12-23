@@ -35,6 +35,7 @@ import lightThemeCss from "../styles/themes/light.css?inline";
 import { BACKGROUND_SPACING, isGridBackground } from "../utils/backgroundGrid.js";
 import { sanitizeNoteHtml } from "../utils/sanitizeHtml.js";
 import { hasStaticTextBoxes, renderStaticTextBoxes } from "../utils/textBoxesDom.js";
+import { fallbackPageSizePt, formatSizePt } from "./pageGeometry.js";
 import {
   addStrokeAnnotationsOnPage,
   buildPageContentMatrix,
@@ -43,11 +44,8 @@ import {
   resolveStrokeStyle,
   strokeOverlapsPage,
 } from "./pdfInkAnnotations.js";
+import { prepareSourcePages, relinkCopiedPages } from "./pdfPageLinks.js";
 import { getFile } from "./storage.js";
-
-// A4 dimensions in PDF points (72 pt/inch)
-const A4_WIDTH = 595.28;
-const A4_HEIGHT = 841.89;
 
 // Content width used by the note canvas (px in content space)
 const CONTENT_WIDTH = 1200;
@@ -621,6 +619,17 @@ async function drawImageOnPage(
 }
 
 /**
+ * A blank page's size in points (pdf_pages_design.md §6): its own, or A4-wide
+ * with the item's proportions when it has none.
+ */
+function blankPageSize(item) {
+  if (Array.isArray(item.pageSize) && item.pageSize[0] > 0 && item.pageSize[1] > 0) {
+    return [item.pageSize[0], item.pageSize[1]];
+  }
+  return fallbackPageSizePt(item);
+}
+
+/**
  * Export a note to a PDF Uint8Array.
  *
  * @param {Object} note - Note data (strokes, pdfSource, background, etc.)
@@ -631,9 +640,11 @@ async function drawImageOnPage(
 export async function exportNoteToPdf(note, mediaItems, onProgress) {
   const activeStrokes = (note.strokes || []).filter((s) => !s._deleted && !s.isDeleted);
 
+  // In document order: by position, not by source page number, since pages can
+  // come from several source files (pdf_pages_design.md §7)
   const pdfPages = (mediaItems || [])
     .filter((m) => m.type === "pdf-page")
-    .sort((a, b) => a.pageIndex - b.pageIndex);
+    .sort((a, b) => a.y - b.y || (a.pageIndex ?? 0) - (b.pageIndex ?? 0));
 
   // Images are non-pdf-page media items
   const imageItems = (mediaItems || []).filter((m) => m.type === "image");
@@ -657,25 +668,45 @@ export async function exportNoteToPdf(note, mediaItems, onProgress) {
 
   if (pdfPages.length > 0) {
     // ── Case A: Note has an imported PDF ──────────────────────────────────
-    // pdfSource may be null for older notes; fall back to the fileId of the first pdf-page item
-    const pdfFileId = note.pdfSource || pdfPages[0].fileId;
-    const blob = await getFile(pdfFileId);
-    if (!blob) throw new Error("PDF source file not found in storage");
-    const originalBytes = await blob.arrayBuffer();
-
-    const srcDoc = await PDFDocument.load(originalBytes);
     pdfDoc = await PDFDocument.create();
     textFont = textLines.length > 0 ? await embedSearchFont(pdfDoc) : null;
 
-    // Copy all original pages
-    const pageCount = srcDoc.getPageCount();
-    const copiedPages = await pdfDoc.copyPages(
-      srcDoc,
-      Array.from({ length: pageCount }, (_, i) => i),
-    );
-    for (const page of copiedPages) {
-      pdfDoc.addPage(page);
+    // The page each item shows, copied from its own source file. Each file is
+    // loaded once and its pages copied in one call (shared resources stay
+    // shared), then added in document order. Only pages the note shows are
+    // copied. A page item without a fileId (older notes) uses pdfSource.
+    const fileOf = (item) => item.fileId || note.pdfSource;
+    const byFile = new Map(); // fileId -> positions in pdfPages
+    pdfPages.forEach((item, i) => {
+      if (item.blank) return; // made below, at its own size (DESIGN §6)
+      const fileId = fileOf(item);
+      if (!byFile.has(fileId)) byFile.set(fileId, []);
+      byFile.get(fileId).push(i);
+    });
+    const copied = new Array(pdfPages.length);
+    const relinking = []; // per source file: its copies and the links to re-point
+    for (const [fileId, positions] of byFile) {
+      const blob = fileId ? await getFile(fileId) : null;
+      if (!blob) throw new Error("PDF source file not found in storage");
+      const srcDoc = await PDFDocument.load(await blob.arrayBuffer());
+      // pageIndex is 1-based (pdfManager.importPdf), copyPages 0-based
+      const sources = positions.map((i) => (pdfPages[i].pageIndex ?? i + 1) - 1);
+      // Links to other pages and form fields, before the copy (DESIGN §7)
+      const relinks = prepareSourcePages(srcDoc, sources);
+      const pages = await pdfDoc.copyPages(srcDoc, sources);
+      positions.forEach((i, k) => {
+        copied[i] = pages[k];
+      });
+      relinking.push({ relinks, copies: pages.map((page, k) => ({ page, source: sources[k] })) });
     }
+    pdfPages.forEach((item, i) => {
+      if (item.blank) {
+        pdfDoc.addPage(blankPageSize(item));
+      } else {
+        pdfDoc.addPage(copied[i]);
+      }
+    });
+    for (const { relinks, copies } of relinking) relinkCopiedPages(pdfDoc, copies, relinks);
 
     // Total pages = original PDF pages + any extra overflow pages (calculated later)
     // We'll report progress as we go; use pdfPages.length as the known minimum total
@@ -856,13 +887,15 @@ export async function exportNoteToPdf(note, mediaItems, onProgress) {
       }
     }
   } else {
-    // ── Case B: Note has no imported PDF — create A4 document ────────────
+    // ── Case B: Note has no imported PDF — pages in its format ──────────
+    // A4 portrait unless the note has a pageFormat (pdf_pages_design.md §8)
+    const [PAGE_W, PAGE_H] = formatSizePt(note.pageFormat);
     pdfDoc = await PDFDocument.create();
     textFont = textLines.length > 0 ? await embedSearchFont(pdfDoc) : null;
 
-    const scaleX = A4_WIDTH / CONTENT_WIDTH;
+    const scaleX = PAGE_W / CONTENT_WIDTH;
     const scaleY = scaleX;
-    const contentPageH = A4_HEIGHT / scaleY;
+    const contentPageH = PAGE_H / scaleY;
 
     // Determine total content height from text, strokes and images
     let totalContentH = Math.max(contentPageH, textContentH + 50);
@@ -880,7 +913,7 @@ export async function exportNoteToPdf(note, mediaItems, onProgress) {
 
     for (let p = 0; p < pageCount; p++) {
       onProgress?.(p + 1, pageCount);
-      const page = pdfDoc.addPage([A4_WIDTH, A4_HEIGHT]);
+      const page = pdfDoc.addPage([PAGE_W, PAGE_H]);
       const contentPageY = p * contentPageH;
       const pageBottom = contentPageY + contentPageH;
 
@@ -888,8 +921,8 @@ export async function exportNoteToPdf(note, mediaItems, onProgress) {
       drawBackgroundPatternOnPage(
         page,
         note.background,
-        A4_WIDTH,
-        A4_HEIGHT,
+        PAGE_W,
+        PAGE_H,
         CONTENT_WIDTH,
         contentPageH,
       );
@@ -903,24 +936,16 @@ export async function exportNoteToPdf(note, mediaItems, onProgress) {
           TEXT_SCALE,
           contentPageY,
           contentPageH,
-          A4_WIDTH,
-          A4_HEIGHT,
+          PAGE_W,
+          PAGE_H,
         );
-        drawTextLayerSlice(
-          page,
-          textFont,
-          textLines,
-          contentPageY,
-          contentPageH,
-          A4_WIDTH,
-          A4_HEIGHT,
-        );
+        drawTextLayerSlice(page, textFont, textLines, contentPageY, contentPageH, PAGE_W, PAGE_H);
       }
 
       // Draw images that overlap this page
       for (const img of imageItems) {
         if (img.y + img.height >= contentPageY && img.y < pageBottom) {
-          await drawImageOnPage(pdfDoc, page, img, 0, contentPageY, scaleX, scaleY, A4_HEIGHT);
+          await drawImageOnPage(pdfDoc, page, img, 0, contentPageY, scaleX, scaleY, PAGE_H);
         }
       }
 
@@ -931,8 +956,8 @@ export async function exportNoteToPdf(note, mediaItems, onProgress) {
         contentPageY,
         CONTENT_WIDTH,
         contentPageH,
-        A4_WIDTH,
-        A4_HEIGHT,
+        PAGE_W,
+        PAGE_H,
       );
     }
   }

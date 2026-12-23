@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { deriveTaskLabel, extractTasksFromNote } from "./overviewMode.js";
 
 vi.mock("../i18n/index.js", () => ({ t: (key, fallback) => fallback || key }));
-vi.mock("../modules/pdfManager.js", () => ({ extractPdfText: vi.fn(() => Promise.resolve("")) }));
+vi.mock("./searchTab.js", () => ({ renderSearchTab: vi.fn() }));
 vi.mock("../modules/storage.js", () => ({
   getNote: vi.fn(),
   getAllNotes: vi.fn(() => Promise.resolve([])),

@@ -272,6 +272,42 @@ describe("StorageWorker", () => {
     );
   });
 
+  // localEncryption.js converts stored notes while the editor may be saving
+  describe("a note encrypted between the worker's read and its write", () => {
+    beforeEach(() => {
+      mockDb.get.mockImplementation(async (store) =>
+        store === "notes"
+          ? { id: "note-1", version: 1, encrypted: mockDb.get.mock.calls.length > 1 }
+          : { id: "note-1", strokes: { data: "x", iv: "y" }, content: { data: "x", iv: "y" } },
+      );
+      mockNotesStore.get.mockImplementation(async () => ({
+        id: "note-1",
+        version: 1,
+        encrypted: true,
+      }));
+      mockContentStore.get.mockImplementation(async () => ({ id: "note-1", strokes: [] }));
+      encryptObject.mockResolvedValue({ data: "sealed", iv: "iv" });
+      decryptObject.mockResolvedValue([]);
+    });
+
+    it("gets its strokes encrypted", async () => {
+      const strokes = [{ id: "s1" }];
+      await workerHandler({ data: { type: "SAVE_STROKES", noteId: "note-1", strokes, key: "k" } });
+      await flushPromises();
+      expect(mockContentStore.put).toHaveBeenCalledTimes(1);
+      expect(mockContentStore.put.mock.calls[0][0].strokes).toEqual({ data: "sealed", iv: "iv" });
+    });
+
+    it("gets its text encrypted", async () => {
+      await workerHandler({
+        data: { type: "SAVE_CONTENT", noteId: "note-1", content: "secret", key: "k" },
+      });
+      await flushPromises();
+      expect(mockContentStore.put).toHaveBeenCalledTimes(1);
+      expect(mockContentStore.put.mock.calls[0][0].content).toEqual({ data: "sealed", iv: "iv" });
+    });
+  });
+
   describe("text saves that name the text they replace", () => {
     // What storage holds right now; a sync can change it between messages
     let stored;
@@ -927,6 +963,38 @@ describe("StorageWorker", () => {
         });
         expect(stores.notes.get("note-1")).toMatchObject({ lastSyncedEtag: "e3", synced: true });
       });
+    });
+  });
+
+  describe("DELETE_UNUSED_FILES", () => {
+    const run = async (index, content) => {
+      mockDb.delete = vi.fn();
+      mockDb.get.mockImplementation(async (store) => (store === "notes" ? index : content));
+      const data = { type: "DELETE_UNUSED_FILES", noteId: "n", fileIds: ["a", "b", "c"], key: "k" };
+      await workerHandler({ data });
+      await flushPromises();
+      return mockDb.delete.mock.calls;
+    };
+
+    it("deletes only the files the stored note does not use", async () => {
+      const content = { pdfSource: "a", media: [{ id: "m", fileId: "b" }] };
+      expect(await run({ id: "n" }, content)).toEqual([["files", "c"]]);
+    });
+
+    it("reads an encrypted note's media, and deletes nothing when it cannot", async () => {
+      const index = { id: "n", encrypted: true };
+      const content = { pdfSource: null, media: { data: "x", iv: "y" } };
+      decryptObject.mockResolvedValueOnce([{ id: "m", fileId: "b" }]);
+      expect(await run(index, content)).toEqual([
+        ["files", "a"],
+        ["files", "c"],
+      ]);
+      decryptObject.mockRejectedValueOnce(new Error("wrong key"));
+      expect(await run(index, content)).toEqual([]);
+    });
+
+    it("deletes nothing when the note has no stored content", async () => {
+      expect(await run(undefined, undefined)).toEqual([]);
     });
   });
 

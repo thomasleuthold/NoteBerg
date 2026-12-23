@@ -31,6 +31,7 @@ import { isSharingEnabled } from "./sharing/enabled.js";
 import { getNoteIndex, isLocalEncryptionEnabled } from "./storage.js";
 import { getNoteMediaFolder, getNotePath } from "./storagePaths.js";
 import { runExclusiveSync } from "./sync.js";
+import { providerHas } from "./sync_providers/registry.js";
 
 /** After an upload that failed, how long before the note's changes are pushed again. */
 const PUSH_RETRY_MS = 120_000;
@@ -55,25 +56,36 @@ async function mediaOnServer(noteId, notebookId) {
  * @param {() => object} options.view - what the editor holds (liveTakeIn.js
  *   editorView), taken when the worker is asked
  * @param {() => boolean} options.isIdle - asked again before anything is downloaded
+ * @param {boolean} [options.force] - run although the sharing preview is off or
+ *   auto-sync is suspended: a page operation syncs the note around itself
+ *   (pdf_pages_design.md D13)
  * @returns {Promise<{outcome: "unchanged"|"synced"|"deferred"|"failed"|"full"|"skipped",
  *   delta?: object|null}>} `delta`: what the editor must take in
  */
-export async function liveSyncOpenNote({ noteId, notebookId, ask, view, isIdle }) {
-  // Part of the sharing preview: nothing of it runs while sharing is off
-  if (!isSharingEnabled() || isAutoSyncSuspended()) return { outcome: "skipped" };
-  const authStart = performance.now();
-  const authenticated = await isAuthenticated();
-  const authMs = Math.round(performance.now() - authStart);
-  if (!authenticated) return { outcome: "skipped" };
-  let path;
-  try {
-    path = getNotePath(noteId, notebookId ?? null);
-  } catch {
-    return { outcome: "skipped" }; // its share has ended
-  }
+export async function liveSyncOpenNote({ noteId, notebookId, ask, view, isIdle, force = false }) {
+  // Part of the sharing preview: nothing of it runs while sharing is off (unless
+  // forced by a page operation), and only a provider with live sync (Nextcloud)
+  // can do it.
+  if (!liveSyncAllowed(force)) return { outcome: "skipped" };
   const queuedAt = performance.now();
-  const result = await runExclusiveSync(() =>
-    perfAsync("live note sync", () =>
+  const result = await runExclusiveSync(async () => {
+    const lockMs = Math.round(performance.now() - queuedAt);
+    // Asked again while holding the slot: a provider switch takes the same slot,
+    // so from here to the end the provider cannot change under this sync. Asked
+    // before it only, a switch could finish while the sign-in check ran and this
+    // would sync the note against the new provider (review 2026-12-02, #1).
+    if (!liveSyncAllowed(force)) return { outcome: "skipped" };
+    const authStart = performance.now();
+    const authenticated = await isAuthenticated();
+    const authMs = Math.round(performance.now() - authStart);
+    if (!authenticated || !liveSyncAllowed(force)) return { outcome: "skipped" };
+    let path;
+    try {
+      path = getNotePath(noteId, notebookId ?? null);
+    } catch {
+      return { outcome: "skipped" }; // its share has ended
+    }
+    return perfAsync("live note sync", () =>
       syncNote({
         noteId,
         notebookId,
@@ -81,13 +93,18 @@ export async function liveSyncOpenNote({ noteId, notebookId, ask, view, isIdle }
         ask,
         view,
         isIdle,
-        // Time before the steps: the sign-in check, then waiting for another sync to finish
-        lead: [`auth ${authMs}`, `lock ${Math.round(performance.now() - queuedAt)}`],
+        // Time before the steps: waiting for another sync to finish, then the sign-in check
+        lead: [`lock ${lockMs}`, `auth ${authMs}`],
       }),
-    ),
-  );
+    );
+  });
   // Another sync is running: look again at the next pause
   return result ?? { outcome: "deferred" };
+}
+
+function liveSyncAllowed(force = false) {
+  if (!providerHas("liveSync")) return false;
+  return force || (isSharingEnabled() && !isAutoSyncSuspended());
 }
 
 async function syncNote({ noteId, notebookId, path, ask, view, isIdle, lead }) {

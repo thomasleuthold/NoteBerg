@@ -5,7 +5,7 @@
  * canvas pixels alone which page or image is on screen, without OCR or
  * reference screenshots.
  */
-import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
+import { degrees, PDFDocument, rgb, StandardFonts } from "pdf-lib";
 
 /** A4 in PDF points. */
 export const A4 = { width: 595.28, height: 841.89 };
@@ -28,6 +28,51 @@ export async function colourPdf(colours, name = "pages.pdf") {
     });
   }
   return { name, mimeType: "application/pdf", buffer: Buffer.from(await doc.save()) };
+}
+
+/** US Letter in PDF points. */
+export const LETTER = { width: 612, height: 792 };
+
+/**
+ * A PDF whose pages differ in the ways the page features must handle (pdf_pages_design.md
+ * §3): size, orientation, a CropBox smaller than the MediaBox, and
+ * /Rotate. Each page is one flat colour, so a test can tell from the pixels
+ * which page is on screen and in which order.
+ * @param {Array<{colour: [number, number, number], size?: {width: number, height: number},
+ *   landscape?: boolean, rotate?: 0|90|180|270, cropBox?: {x: number, y: number,
+ *   width: number, height: number}}>} pages
+ * @returns {Promise<{name: string, mimeType: string, buffer: Buffer}>}
+ */
+export async function pagesPdf(pages, name = "mixed.pdf") {
+  const doc = await PDFDocument.create();
+  for (const { colour, size = A4, landscape = false, rotate = 0, cropBox } of pages) {
+    const width = landscape ? size.height : size.width;
+    const height = landscape ? size.width : size.height;
+    const page = doc.addPage([width, height]);
+    const [r, g, b] = colour;
+    page.drawRectangle({ x: 0, y: 0, width, height, color: rgb(r / 255, g / 255, b / 255) });
+    if (cropBox) page.setCropBox(cropBox.x, cropBox.y, cropBox.width, cropBox.height);
+    if (rotate) page.setRotation(degrees(rotate));
+  }
+  return { name, mimeType: "application/pdf", buffer: Buffer.from(await doc.save()) };
+}
+
+/**
+ * The set of pages the PDF page tests use: A4 portrait, Letter portrait, A4
+ * landscape, A4 with a CropBox, A4 with /Rotate 90.
+ */
+export function mixedPagesPdf(colours, name = "mixed.pdf") {
+  const [c1, c2, c3, c4, c5] = colours;
+  return pagesPdf(
+    [
+      { colour: c1 },
+      { colour: c2, size: LETTER },
+      { colour: c3, landscape: true },
+      { colour: c4, cropBox: { x: 40, y: 60, width: 500, height: 700 } },
+      { colour: c5, rotate: 90 },
+    ],
+    name,
+  );
 }
 
 /**

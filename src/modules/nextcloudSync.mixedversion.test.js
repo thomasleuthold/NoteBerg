@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockWebDAVServer, wireMockServer } from "./__fixtures__/mockWebDAVServer.js";
 import { NEWER_APP_NOTE, runOlderAppRoundTrip } from "./__fixtures__/syncScenarios.js";
 import { fullSync } from "./nextcloudSync.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
 
 vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -37,6 +38,11 @@ vi.mock("./storage.js", async (importOriginal) => ({
   ...(await importOriginal()),
   saveFile: vi.fn(async () => "file-id"),
   getFile: vi.fn(async () => new Blob(["test"], { type: "text/plain" })),
+  // The type and size of what getFile gives, as storage.js reads them without the content
+  getFileInfo: vi.fn(async (id) => {
+    const blob = await (await import("./storage.js")).getFile(id);
+    return blob ? { type: blob.type, size: blob.size } : null;
+  }),
   checkFileExists: vi.fn(async () => false),
   deleteFile: vi.fn(async () => {}),
   permanentlyDeleteNote: vi.fn(),
@@ -65,6 +71,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(1_700_000_000_000);
   secrets.clear();
+  resetNextcloudAuthForTests();
   secrets.set(
     "nextcloud_credentials",
     JSON.stringify({

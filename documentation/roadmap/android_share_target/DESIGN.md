@@ -2,7 +2,7 @@
 
 Status: **Proposed** (2026-10-28), not started. Plan: [PLAN.md](PLAN.md).
 
-Origin: same feedback as [pdf_pages](../pdf_pages/DESIGN.md) (getting PDFs into
+Origin: same feedback as [pdf_pages](../../pdf_pages_design.md) (getting PDFs into
 a note more easily). Sharing a PDF from a mail, a download or a file manager
 to the app is how people expect to do that on a phone.
 
@@ -34,7 +34,7 @@ has no support for it, so it needs a small native plugin.
 - A plaintext copy of the PDF sits in the app cache until the import has saved
   it; a startup sweep deletes leftovers older than a day (§7).
 - `NoteCanvas.insertPdf` is split so importing a given `File` exists once
-  (`importPdfFile`); [pdf_pages](../pdf_pages/DESIGN.md) later generalises it.
+  (`importPdfFile`); [pdf_pages](../../pdf_pages_design.md) later generalises it.
 - Two points are unverified and decided by spikes: how a cold-start intent
   reaches the plugin (S1) and how large PDFs cross the IPC boundary (S2).
 
@@ -100,7 +100,7 @@ and cannot be a share target), choosing pages while sharing.
    - **without a PDF:** the PDF is imported into it, then the note opens;
    - **with a PDF:** the pages are added at the end through the shared
      `addPdfPages(noteCanvas, file, all pages, end)`
-     ([pdf_pages](../pdf_pages/DESIGN.md) §5.2, phase 4 there); until that exists these notes are
+     ([pdf_pages](../../pdf_pages_design.md) §5.2); until that exists these notes are
      shown disabled with the reason "This note already has a PDF". Read-only
      notes (shared read-only) are disabled too.
 5. **Cancel:** the staged file is deleted. Nothing else changes.
@@ -243,5 +243,5 @@ dialog.
 - Windows "Open with" through Tauri file associations (separate platform
   work).
 - Choosing pages of the shared PDF before importing it, once
-  [pdf_pages](../pdf_pages/DESIGN.md) has the page-selection dialog (§5.2
+  [pdf_pages](../../pdf_pages_design.md) has the page-selection dialog (§5.2
   there): the same dialog would sit between "which note" and the import.

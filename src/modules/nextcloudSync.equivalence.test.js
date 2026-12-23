@@ -27,6 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockWebDAVServer, wireMockServer } from "./__fixtures__/mockWebDAVServer.js";
 import { runStory } from "./__fixtures__/syncScenarios.js";
 import { fullSync, hasRemoteChanges } from "./nextcloudSync.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
 
 vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -47,6 +48,11 @@ vi.mock("./storage.js", async (importOriginal) => ({
   ...(await importOriginal()),
   saveFile: vi.fn(async () => "file-id"),
   getFile: vi.fn(async () => new Blob(["test"], { type: "text/plain" })),
+  // The type and size of what getFile gives, as storage.js reads them without the content
+  getFileInfo: vi.fn(async (id) => {
+    const blob = await (await import("./storage.js")).getFile(id);
+    return blob ? { type: blob.type, size: blob.size } : null;
+  }),
   checkFileExists: vi.fn(async () => false),
   deleteFile: vi.fn(async () => {}),
   permanentlyDeleteNote: vi.fn(),
@@ -60,6 +66,10 @@ vi.mock("./storage.js", async (importOriginal) => ({
   saveNote: vi.fn(async () => {}),
   getNote: vi.fn(async () => null),
   getRawNote: vi.fn(async () => null),
+  // The story drives fullSync alone; merge baselines are recorded by sync.js,
+  // which it does not run, so there is none. Said here rather than left to the
+  // real store, whose closed database threw and was only logged (review 2026-12-02)
+  getNoteBase: vi.fn(async () => null),
 }));
 
 const GOLDEN_PATH = join(process.cwd(), "src/modules/__fixtures__/syncStory.main.golden.json");
@@ -114,6 +124,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   secrets.clear();
+  resetNextcloudAuthForTests();
 });
 
 afterEach(() => {
@@ -176,7 +187,13 @@ describe("with notebook sharing switched off", () => {
   });
 
   it("covers the whole story", async () => {
+    const warn = vi.spyOn(console, "warn");
     const story = await replay();
+    // The merge step merges: no part of it fell back after an error it only logged
+    expect(warn.mock.calls.map((c) => String(c[0]))).not.toContainEqual(
+      expect.stringMatching(/baseline unavailable/),
+    );
+    warn.mockRestore();
     // The story is only worth comparing while it exercises uploads, downloads,
     // merges and deletions
     const requests = story.flatMap((s) => s.requests).map((r) => r.method);
@@ -186,12 +203,20 @@ describe("with notebook sharing switched off", () => {
   });
 
   // The comparison has to be able to fail: with sharing on, the sync asks the
-  // server for each item's owner, which the released app never does.
-  it.skipIf(recording)("would notice sharing being on", async () => {
+  // server for each item's owner, which the released app never does. Same
+  // requests to the same paths, only what the PROPFINDs ask for differs; a
+  // difference in which requests are sent would be another cause (a test that
+  // leaked state once made this pass without sharing having any effect).
+  it.skipIf(recording)("would notice sharing being on, by what its listings ask for", async () => {
     localStorage.setItem("sharing_enabled", "true");
     try {
       const problems = differences(await replay(), golden());
-      expect(problems.join("\n")).toContain("requests differ");
+      expect(problems.length).toBeGreaterThan(0);
+      for (const problem of problems) {
+        const [, released, now] = problem.match(/released: (.*)\n\s*now: +(.*)/) ?? [];
+        expect(problem).toContain("requests differ");
+        expect(now, problem).toBe(released);
+      }
     } finally {
       localStorage.removeItem("sharing_enabled");
     }

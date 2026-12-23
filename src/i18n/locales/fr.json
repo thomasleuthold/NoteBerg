@@ -55,6 +55,7 @@
       "placeholder": "Rechercher des notes...",
       "button": "Rechercher",
       "searching": "Recherche en cours...",
+      "readingPdf": "Lecture du PDF {{pdf}} sur {{pdfs}}, page {{page}} sur {{pages}}",
       "noResults": "Aucune note ne correspond à votre recherche.",
       "clearTitle": "Effacer la recherche",
       "foundInText": "Trouvé dans le texte",
@@ -126,7 +127,9 @@
       "about": "À propos",
       "aiProvider": "Accès IA",
       "backup": "Sauvegarde",
-      "tasks": "Tâches"
+      "tasks": "Tâches",
+      "syncProvider": "Service de synchro",
+      "cloud": "Synchro {{service}}"
     },
     "appearance": {
       "theme": "Thème",
@@ -159,7 +162,7 @@
     },
     "security": {
       "encryptLocal": "Chiffrer les données locales",
-      "encryptLocalDesc": "Chiffrer les notes stockées localement sur cet appareil"
+      "encryptLocalDesc": "Chiffre le contenu de vos notes sur cet appareil, y compris les PDF, les images et les enregistrements. Les titres ne sont pas chiffrés."
     },
     "sharing": {
       "descApp": "Partagez des carnets avec d'autres utilisateurs Nextcloud et travaillez-y ensemble. Désactivé, les carnets partagés avec vous sont masqués dans ce navigateur ; rien n'est supprimé.",
@@ -328,7 +331,7 @@
       "searchAllPlaceholder": "Rechercher parmi tous les modèles…"
     },
     "mcp": {
-      "windowsOnly": "Le serveur MCP n'est disponible que dans l'application Windows.",
+      "desktopOnly": "Le serveur MCP n'est disponible que dans l'application de bureau.",
       "enableLabel": "Activer le serveur MCP",
       "enableDesc": "Permet aux assistants IA (par ex. Claude Desktop) de lire vos carnets et notes via une connexion locale protégée par un jeton. Désactivé par défaut.",
       "statusLabel": "Statut",
@@ -402,7 +405,7 @@
       "resetPasswordDesc": "Effacer le mot de passe principal et les clés de chiffrement. Vous devrez définir un nouveau mot de passe.",
       "resetPasswordBtn": "Réinitialiser le mot de passe principal",
       "resetPasswordConfirmTitle": "Réinitialiser le mot de passe principal",
-      "resetPasswordConfirmMsg": "⚠️ Cette action effacera votre mot de passe principal et vos clés de chiffrement.<br><br>Après la réinitialisation, vous devrez définir un nouveau mot de passe principal pour utiliser le chiffrement.<br><br><strong>Remarque :</strong> les notes chiffrées resteront chiffrées et ne pourront pas être déchiffrées sans le mot de passe d'origine.",
+      "resetPasswordConfirmMsg": "⚠️ Cette action effacera votre mot de passe principal et vos clés de chiffrement.<br><br>Après la réinitialisation, vous devrez définir un nouveau mot de passe principal pour utiliser le chiffrement.<br><br><strong>Remarque :</strong> vos notes et fichiers sont d'abord déchiffrés. Si l'application ne peut pas lire le mot de passe actuel depuis votre système, ils ne pourront pas être récupérés.",
       "resetPasswordConfirmBtn": "Réinitialiser le mot de passe",
       "resetPasswordSuccessTitle": "Mot de passe principal réinitialisé",
       "resetPasswordSuccessMsg": "✓ Le mot de passe principal a été effacé. Vous pouvez maintenant définir un nouveau mot de passe en activant le chiffrement.",
@@ -436,8 +439,8 @@
     },
     "encryption": {
       "enabledLocalTitle": "Chiffrement activé",
-      "enabledLocalMsg": "✓ Mot de passe principal créé et chiffrement des données locales activé. Les nouvelles notes seront chiffrées.",
-      "disabledLocalMsg": "Chiffrement des données locales désactivé. Les notes déjà chiffrées restent chiffrées.",
+      "enabledLocalMsg": "✓ Chiffrement des données locales activé. Les notes et fichiers existants sont en cours de chiffrement en arrière-plan.",
+      "disabledLocalMsg": "Chiffrement des données locales désactivé. Les notes et fichiers chiffrés sont en cours de déchiffrement en arrière-plan.",
       "updatedTitle": "Paramètre de chiffrement mis à jour"
     },
     "help": {
@@ -451,6 +454,10 @@
       "intro": "Configurez-le une fois : toutes les fonctions d'IA pourront l'utiliser.",
       "providerLabel": "Fournisseur",
       "providerDesc": "Le service d'IA que cet appareil peut contacter",
+      "allowHttpLabel": "Autoriser HTTP simple",
+      "allowHttpDesc": "Autoriser les points de terminaison atteints via http simple, par exemple un serveur de modèle sur votre réseau local. La connexion n'est pas chiffrée. Désactivé par défaut.",
+      "allowHttpOffStoredEndpoint": "Votre point de terminaison enregistré utilise http non chiffré vers un hôte distant et sera refusé tant que vous ne passez pas à https ou ne réactivez pas cette option.",
+      "allowHttpSaveFailed": "Impossible d'enregistrer ce paramètre. Veuillez réessayer.",
       "providerNone": "Non configuré",
       "providerOpenAi": "Compatible OpenAI (LM Studio, Ollama, API cloud)",
       "providerReplicate": "Replicate",
@@ -484,6 +491,83 @@
       "enablePrioritiesDesc": "Permet de définir des niveaux de priorité sur les tâches",
       "defaultSort": "Tri par défaut des tâches",
       "defaultSortDesc": "Ordre de tri initial dans l'onglet Marqueurs"
+    },
+    "syncProvider": {
+      "label": "Synchroniser avec",
+      "desc": "Choisissez le service qui synchronise vos notes. Un seul est utilisé à la fois.",
+      "switchTitle": "Changer de service de synchro ?",
+      "switchMsg": "Vos notes seront désormais synchronisées avec {{name}}. La première synchro envoie tout. Vos données sur l'ancien service y restent.",
+      "switchBtn": "Changer",
+      "switchFailed": "Impossible de changer de service de synchro",
+      "cloudLimits": "Le partage de carnets et la synchro en direct de la note ouverte ne sont disponibles qu'avec Nextcloud."
+    },
+    "cloud": {
+      "connectLabel": "Se connecter à {{service}}",
+      "connectDesc": "Connectez-vous avec votre compte {{company}}. NoteBerg n'accède qu'à son propre dossier dans votre {{service}}.",
+      "signIn": "Se connecter avec {{company}}",
+      "signInAgain": "Se reconnecter",
+      "reauthLabel": "Se reconnecter",
+      "reauthDesc": "Votre connexion a expiré ou a été retirée. Reconnectez-vous pour continuer la synchronisation.",
+      "cancel": "Annuler",
+      "waitingForBrowser": "En attente de votre connexion dans le navigateur…",
+      "signInCancelled": "Connexion annulée",
+      "connected": "Connecté à {{service}}",
+      "setupLabel": "Protégez vos notes avec une phrase secrète",
+      "setupDesc": "Vos notes sont chiffrées sur cet appareil avant d'être envoyées à {{service}}. Choisissez une phrase secrète ; vous la saisirez une fois sur chaque appareil.",
+      "noRecovery": "Une phrase secrète oubliée ne peut pas être récupérée, et sans elle vos notes synchronisées sont illisibles.",
+      "passphraseLabel": "Phrase secrète",
+      "passphraseConfirmLabel": "Répétez la phrase secrète",
+      "setupBtn": "Définir la phrase secrète",
+      "passphraseTooShort": "La phrase secrète doit comporter au moins {{min}} caractères.",
+      "passphraseMismatch": "Les deux saisies sont différentes.",
+      "joinLabel": "Saisissez votre phrase secrète",
+      "joinDesc": "Les notes de ce dossier {{service}} sont chiffrées. Saisissez la phrase secrète choisie sur votre premier appareil.",
+      "joinBtn": "Déverrouiller",
+      "wrongPassphrase": "Ce n'est pas la bonne phrase secrète.",
+      "blockedLabel": "Ce dossier est inutilisable",
+      "blockedDesc": "Le dossier NoteBerg de votre {{service}} contient déjà des données non chiffrées par NoteBerg. Supprimez ce dossier dans {{service}}, ou déconnectez-vous et utilisez un autre compte.",
+      "unknownLabel": "{{service}} est injoignable",
+      "unknownDesc": "NoteBerg n'a pas pu vérifier le dossier. Vérifiez votre connexion et réessayez.",
+      "retry": "Réessayer",
+      "encryptedNote": "Vos notes sont chiffrées avant de quitter cet appareil.",
+      "syncNow": "Synchroniser",
+      "syncing": "Synchronisation…",
+      "syncComplete": "Terminé : {{uploaded}} envoyées, {{downloaded}} reçues, {{conflicts}} conflits",
+      "syncSkipped": "Synchronisation ignorée",
+      "syncFailed": "Échec de la synchronisation : {{message}}",
+      "testBtn": "Tester la connexion",
+      "testing": "Test en cours…",
+      "testOk": "Connecté en tant que {{email}}",
+      "step": {
+        "signin": "Connexion",
+        "reach": "Accès à {{service}}",
+        "folder": "Dossier de l'app",
+        "encryption": "Phrase secrète"
+      },
+      "signOut": "Se déconnecter",
+      "signOutConfirm": "Se déconnecter de {{service}} sur cet appareil ? Vos notes restent sur cet appareil et dans {{service}}. Si elles sont chiffrées, vous aurez besoin de votre phrase secrète pour vous reconnecter.",
+      "chooseLabel": "Chiffrer vos notes dans {{service}} ?",
+      "chooseDesc": "Choisissez comment vos notes sont stockées dans {{service}}. Vous décidez une seule fois, pour tous vos appareils.",
+      "optEncrypt": "Chiffrer mes notes (recommandé)",
+      "optEncryptDesc": "Les notes sont chiffrées sur cet appareil avant l'envoi : {{company}} ne peut pas les lire. Vous saisissez la phrase secrète une fois par appareil ; une phrase oubliée ne peut pas être récupérée.",
+      "optPlain": "Ne pas chiffrer",
+      "optPlainDesc": "Les notes sont stockées telles quelles dans {{service}}. Aucune phrase secrète à retenir, et les fichiers sont lisibles dans {{service}}.",
+      "plainWarning": "{{company}} peut lire tout ce que vous synchronisez, depuis tous vos appareils. Pour changer plus tard, il faut supprimer le dossier NoteBerg dans {{service}} et resynchroniser.",
+      "setupPlainBtn": "Synchroniser sans chiffrement",
+      "joinPlainLabel": "Ce dossier n'est pas chiffré",
+      "joinPlainDesc": "Le dossier NoteBerg de votre {{service}} a été créé sans chiffrement sur votre premier appareil. Cet appareil suit ce choix et stocke les notes telles quelles dans {{service}}.",
+      "joinPlainBtn": "Continuer sans chiffrement",
+      "plainNote": "Vos notes sont stockées dans {{service}} sans chiffrement.",
+      "scopeMissing": "L'accès à {{service}} n'a pas été accordé. Reconnectez-vous et cochez l'autorisation qui permet à NoteBerg d'utiliser son propre espace de stockage.",
+      "notConfigured": "Cette version de NoteBerg ne peut pas se connecter à {{service}} : un réglage nécessaire à la compilation est manquant."
+    },
+    "onedrive": {
+      "advanced": "Avancé : utiliser votre propre inscription d'application",
+      "advancedDesc": "Pour les organisations qui ont leur propre inscription d'application Microsoft. Laissez vide pour utiliser celle de NoteBerg. Tous les appareils doivent utiliser la même.",
+      "clientIdLabel": "ID de l'application (client)",
+      "authorityLabel": "Locataire (ID ou domaine)",
+      "saveConfig": "Enregistrer",
+      "configSaved": "Enregistré. S'applique à la prochaine connexion."
     }
   },
   "modals": {
@@ -561,8 +645,8 @@
       "titleMigration": "🔒 Sécurisez vos données",
       "titleNew": "🔒 Créer un mot de passe principal",
       "migrationHeading": "Nous améliorons votre sécurité !",
-      "migrationDesc": "Pour protéger vos données par chiffrement, veuillez créer un mot de passe principal. Vos données existantes seront chiffrées automatiquement.",
-      "description": "Votre mot de passe principal chiffre toutes vos données. Choisissez un mot de passe fort dont vous vous souviendrez.",
+      "migrationDesc": "Pour chiffrer le contenu de vos notes, veuillez créer un mot de passe principal. Les notes et fichiers existants seront chiffrés automatiquement. Les titres ne sont pas chiffrés.",
+      "description": "Votre mot de passe principal chiffre le contenu de vos notes, y compris les PDF, les images et les enregistrements. Les titres ne sont pas chiffrés. Choisissez un mot de passe fort dont vous vous souviendrez.",
       "passwordLabel": "Mot de passe principal",
       "passwordPlaceholder": "Saisissez le mot de passe principal",
       "confirmLabel": "Confirmer le mot de passe",
@@ -721,6 +805,7 @@
     "media": {
       "select": "Sélectionner",
       "crop": "Recadrer",
+      "fitToPage": "Ajuster à la page",
       "sendToFront": "Premier plan",
       "sendToBack": "Arrière-plan",
       "delete": "Supprimer"
@@ -742,8 +827,6 @@
     },
     "pdf": {
       "delete": "Supprimer le PDF",
-      "deleteConfirmTitle": "Supprimer le PDF",
-      "deleteConfirmMsg": "Voulez-vous vraiment supprimer le document PDF ? Cela supprimera toutes les pages.",
       "exportError": "Échec de l'exportation du PDF",
       "importError": "Échec de l'importation du PDF",
       "exportProgressTitle": "Exportation du PDF",
@@ -799,6 +882,50 @@
       "resize": "Faire glisser pour changer la largeur",
       "toolbarHint": "Touchez un texte, ou la page pour en commencer un",
       "options": "Options de la zone de texte"
+    },
+    "pages": {
+      "buttonTitle": "Pages",
+      "menuDeletePage": "Supprimer cette page",
+      "menuInsertBlank": "Insérer une page vierge après cette page",
+      "menuAddFromPdf": "Ajouter des pages d’un PDF après cette page",
+      "menuPages": "Pages...",
+      "dialogTitle": "Pages",
+      "deleteSelected": "Supprimer",
+      "addFromPdf": "Depuis un PDF...",
+      "addBlank": "Page vierge...",
+      "targetLabel": "Insérer",
+      "targetStart": "Au début",
+      "targetEnd": "À la fin",
+      "targetAfter": "Après la page {{n}}",
+      "selectionCount_one": "{{count}} sélectionnée",
+      "selectionCount_other": "{{count}} sélectionnées",
+      "pageLabel": "Page {{n}}",
+      "blankLabel": "Vierge",
+      "blankTitle": "Insérer une page vierge",
+      "size": "Taille",
+      "sizeA4": "A4",
+      "sizeLetter": "Lettre US",
+      "orientation": "Orientation",
+      "portrait": "Portrait",
+      "landscape": "Paysage",
+      "insert": "Insérer",
+      "selectTitle": "Ajouter des pages d’un PDF",
+      "selectAll": "Toutes",
+      "selectNone": "Aucune",
+      "add": "Ajouter",
+      "resultRemoved_one": "{{count}} page supprimée",
+      "resultRemoved_other": "{{count}} pages supprimées",
+      "resultBlanked_one": "{{count}} page gardée comme page vierge car elle a du contenu",
+      "resultBlanked_other": "{{count}} pages gardées comme pages vierges car elles ont du contenu",
+      "resultKept_one": "{{count}} page vierge gardée car elle a du contenu",
+      "resultKept_other": "{{count}} pages vierges gardées car elles ont du contenu",
+      "refusedTitle": "Pages non modifiées",
+      "refusedRecognition": "Les pages ne peuvent pas être modifiées pendant que la reconnaissance IA travaille sur cette note.",
+      "undoHasContent": "La page ajoutée a maintenant du contenu et ne peut pas être retirée. Effacez d’abord ce qui s’y trouve.",
+      "closedByChange": "Les pages ont été modifiées sur un autre appareil. Rouvrez Pages pour les voir.",
+      "helpDeleted": "Les pages supprimées restent dans le fichier PDF enregistré. Une page qui a du contenu devient une page vierge ; supprimez-la à nouveau une fois vide.",
+      "formatLabel": "Format de page",
+      "formatHelp": "Utilisé pour les sauts de page, l’export et la reconnaissance tant que la note n’a pas de PDF. L’encre ne bouge pas."
     }
   },
   "recycleBin": {
@@ -859,7 +986,7 @@
     "progress": "{{current}} / {{total}}",
     "welcome": {
       "title": "Bienvenue",
-      "body": "Vos modifications sont enregistrées automatiquement — pas de bouton d'enregistrement. À la fermeture d'une note, elle est aussi synchronisée avec Nextcloud si la synchro est configurée."
+      "body": "Vos modifications sont enregistrées automatiquement — pas de bouton d'enregistrement. À la fermeture d'une note, elle est aussi synchronisée si la synchro est configurée."
     },
     "pan": {
       "title": "Déplacer",
@@ -900,6 +1027,10 @@
     "firstTextBox": {
       "title": "Zones de texte",
       "body": "Un toucher sur la page y commence une zone de texte. Faites glisser la barre au-dessus pour la déplacer, et son bord droit pour changer la largeur. Un toucher juste sous un texte le prolonge."
+    },
+    "firstPages": {
+      "title": "Pages",
+      "body": "Ce bouton appartient à la page PDF que vous regardez. Supprimez la page, insérez après elle une page vierge ou des pages d’un autre PDF, ou ouvrez Pages pour les voir toutes. Si une page contenant des éléments est supprimée, elle devient une page vierge au lieu d’être complètement retirée, et chaque modification peut être annulée. Si vous synchronisez entre plusieurs appareils, mettez-les tous à jour vers la version 0.5.45 ou ultérieure afin que les PDF modifiés s’affichent et s’exportent correctement."
     }
   },
   "backup": {
@@ -1149,5 +1280,26 @@
     "deletedByOwner": {
       "notice": "Le propriétaire a supprimé cette note. Ce que vous avez écrit est conservé avec elle dans sa corbeille."
     }
+  },
+  "syncProgress": {
+    "listing": "Vérification du contenu du serveur…",
+    "downloading": "Téléchargement {{done}} sur {{total}} · {{percent}} % au total",
+    "checking": "Vérification des notes {{done}} sur {{total}} · {{percent}} % au total",
+    "comparing": "Comparaison avec le serveur {{done}} sur {{total}} · {{percent}} % au total",
+    "uploading": "Envoi {{done}} sur {{total}} · {{percent}} % au total",
+    "saving": "Enregistrement {{done}} sur {{total}} · {{percent}} % au total"
+  },
+  "storageWarning": {
+    "writeFailedFull": "Les dernières modifications n'ont pas pu être enregistrées : le stockage de cet appareil est plein. Libérez de l'espace. Ce message reste affiché jusqu'à ce que l'enregistrement fonctionne à nouveau.",
+    "writeFailedError": "Les dernières modifications n'ont pas pu être enregistrées en raison d'une erreur de stockage. Ce message reste affiché jusqu'à ce que l'enregistrement fonctionne à nouveau.",
+    "lowSpace": "Le stockage de cet appareil est presque plein. Libérez de l'espace pour que les modifications puissent encore être enregistrées.",
+    "dismiss": "Fermer"
+  },
+  "rating": {
+    "title": "NoteBerg vous est-il utile ?",
+    "message": "NoteBerg est gratuit et open source, sans publicité. Une note sur Google Play aide d'autres personnes à trouver l'application. Ce serait formidable si vous preniez un instant pour la noter.",
+    "rateNow": "Noter maintenant",
+    "later": "Me le rappeler plus tard",
+    "never": "Ne plus demander"
   }
 }

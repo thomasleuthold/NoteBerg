@@ -39,9 +39,14 @@ export class TextBox {
    * @param {number} [model.w]
    * @param {string} model.html - stored inner HTML (sanitized)
    * @param {boolean} [model.implicit] - the implicit main box
+   * @param {number} [model.y0] - the shift record (textBoxes.js, boxShifts.js)
+   * @param {string} [model.at]
+   * @param {string} [model.seen]
    */
-  constructor({ id, x = 0, y = 0, w = 0, html, implicit = false }) {
+  constructor({ id, x = 0, y = 0, w = 0, html, implicit = false, y0, at, seen }) {
     this.id = id;
+    /** Where and when its position was set, so it follows recorded shifts; null untracked. */
+    this.record = TextBox.recordOf({ y0, at, seen });
     this.x = x;
     this.y = y;
     this.w = w;
@@ -81,6 +86,13 @@ export class TextBox {
   }
 
   /** @param {{x: number, y: number, w: number}} geometry */
+  /** The shift record of a parsed box, or null when it has none. */
+  static recordOf({ y0, at, seen }) {
+    return typeof y0 === "number" && typeof at === "string" && typeof seen === "string"
+      ? { y0, at, seen }
+      : null;
+  }
+
   setGeometry({ x, y, w }) {
     this.x = x;
     this.y = y;

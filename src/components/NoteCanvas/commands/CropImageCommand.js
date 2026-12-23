@@ -73,6 +73,11 @@ export class CropImageCommand {
     noteCanvas._updateMediaOverlay();
   }
 
+  /** The image before and after the crop: undo and redo each need one (pdf_pages_design.md D12). */
+  referencedFileIds() {
+    return [this.originalFileId, this.newFileId].filter(Boolean);
+  }
+
   cleanup() {
     // Note: We intentionally do NOT delete the cropped file on cleanup
     // It remains in storage and can be cleaned up separately if needed

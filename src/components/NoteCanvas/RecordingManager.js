@@ -2,8 +2,8 @@
  * RecordingManager - Manages audio recordings for a note.
  *
  * Records through the native recorder behind the Tauri `native_audio_*`
- * commands: `win_audio` (cpal/WASAPI capture → DSP → AAC via Media Foundation,
- * falling back to WAV) on Windows, and `AudioRecorderPlugin.kt` on Android
+ * commands: `desktop_audio` on Windows (cpal/WASAPI capture → DSP → AAC via
+ * Media Foundation, falling back to WAV) and Linux (cpal/ALSA → DSP → WAV), and `AudioRecorderPlugin.kt` on Android
  * (AudioRecord → DSP → MediaCodec/MediaMuxer, falling back to MediaRecorder).
  * There is no browser recording path — the Nextcloud build, the only one
  * without Tauri, never renders the "New recording" button, so `getUserMedia`
@@ -77,6 +77,8 @@ export class RecordingManager {
 
     this._nativeRecording = false;
     this._nativePaused = false;
+    /** True while native_audio_start is pending. */
+    this._starting = false;
 
     this._recordingId = null;
     this._recordingStartTime = null;
@@ -168,8 +170,10 @@ export class RecordingManager {
    * @returns {Promise<void>}
    */
   async startRecording() {
-    if (this.readOnly || this.isRecording()) return;
+    if (this.readOnly || this.isRecording() || this._starting) return;
 
+    // Opening the microphone can take seconds; a second click must not start another
+    this._starting = true;
     this._recordingId = generateId();
     this._recordingStartTime = Date.now();
     this._pausedDuration = 0;
@@ -197,6 +201,8 @@ export class RecordingManager {
         error.name = "NotFoundError";
       }
       throw error;
+    } finally {
+      this._starting = false;
     }
 
     this.stoppedInBackground = false;

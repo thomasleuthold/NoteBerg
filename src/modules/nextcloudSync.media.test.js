@@ -4,12 +4,14 @@
  */
 
 import { fetch } from "@tauri-apps/plugin-http";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockWebDAVServer, wireMockServer } from "./__fixtures__/mockWebDAVServer.js";
 import { decryptObject } from "./encryption.js";
 import { getEncryptionKey, isAppUnlocked } from "./masterPassword.js";
 import { attemptMerge, downloadAllData, syncNotes } from "./nextcloudSync.js";
-import { getFile, saveFile } from "./storage.js";
+import { getFile, getFileInfo, saveFile } from "./storage.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
+import { getProvider } from "./sync_providers/registry.js";
 
 // --- Mocks ---
 
@@ -60,6 +62,11 @@ vi.mock("./storage.js", async (importOriginal) => {
     ...actual,
     saveFile: vi.fn(() => Promise.resolve("file-id")),
     getFile: vi.fn(() => Promise.resolve(new Blob(["test"], { type: "text/plain" }))),
+    // The type and size of what getFile gives, as storage.js reads them without the content
+    getFileInfo: vi.fn(async (id) => {
+      const blob = await (await import("./storage.js")).getFile(id);
+      return blob ? { type: blob.type, size: blob.size } : null;
+    }),
     checkFileExists: vi.fn(() => Promise.resolve(false)),
     deleteFile: vi.fn(() => Promise.resolve()),
     permanentlyDeleteNote: vi.fn(),
@@ -85,6 +92,7 @@ describe("Nextcloud Sync Module", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSecureStorage.clear();
+    resetNextcloudAuthForTests();
     mockServer = new MockWebDAVServer();
     wireMockServer(fetch, mockServer);
 
@@ -178,6 +186,53 @@ describe("Nextcloud Sync Module", () => {
       expect(
         mockServer.files.has(`/NoteBerg/notebooks/nb1/notes/${noteId}_media/${deleteFileId}.bin`),
       ).toBe(false);
+    });
+
+    it("uploads a PDF again when an undo brings back pages whose file the sync removed (pdf_pages_design.md D12)", async () => {
+      const { deleteFile } = await import("./storage.js");
+      const noteId = "note-undo-pdf";
+      const media = `/NoteBerg/notebooks/nb1/notes/${noteId}_media`;
+      mockServer.files.set("/NoteBerg/notebooks/nb1", { isCollection: true, mtime: new Date() });
+      mockServer.files.set("/NoteBerg/notebooks/nb1/notes", {
+        isCollection: true,
+        mtime: new Date(),
+      });
+      mockServer.files.set(media, { isCollection: true, mtime: new Date() });
+      mockServer.files.set(`${media}/pdf-1.bin`, { content: "%PDF", mtime: new Date() });
+      const pages = [1, 2].map((i) => ({
+        id: `p${i}`,
+        type: "pdf-page",
+        fileId: "pdf-1",
+        pageIndex: i,
+      }));
+
+      // Delete PDF: the note refers to the file no more, the sync removes it
+      await syncNotes([
+        {
+          id: noteId,
+          notebookId: "nb1",
+          media: [],
+          deletedMedia: ["p1", "p2"],
+          pdfSource: null,
+          modified: Date.now(),
+        },
+      ]);
+      expect(mockServer.files.has(`${media}/pdf-1.bin`)).toBe(false);
+      // ... but only on the server: the local file stays for the undo
+      expect(deleteFile).not.toHaveBeenCalledWith("pdf-1");
+
+      // Undo: the pages are back, and the next sync uploads the file again
+      await syncNotes([
+        {
+          id: noteId,
+          notebookId: "nb1",
+          media: pages,
+          deletedMedia: [],
+          pdfSource: "pdf-1",
+          modified: Date.now() + 1000,
+        },
+      ]);
+      expect(mockServer.files.has(`${media}/pdf-1.bin`)).toBe(true);
     });
 
     // Regression: a large PDF (e.g. a scanned 1500-page book) used to be PUT as a
@@ -311,6 +366,214 @@ describe("Nextcloud Sync Module", () => {
         expect(
           mockServer.files.has(`/NoteBerg/notebooks/nb1/notes/note-small_media/${fileId}.png`),
         ).toBe(true);
+      });
+
+      it("serializes concurrent large media uploads through the media byte budget", async () => {
+        // Two 36 MiB files exceed half of the 64 MiB MAX_INFLIGHT_MEDIA_BYTES budget,
+        // so the second upload must wait until the first finishes and releases its budget.
+        const fileSize = 36 * 1024 * 1024;
+        const fakeBlob = (label) => {
+          const blob = new Blob([label], { type: "application/octet-stream" });
+          Object.defineProperty(blob, "size", { value: fileSize });
+          blob.slice = () => new Blob([label]);
+          return blob;
+        };
+        mockServer.files.set("/NoteBerg/notebooks/nb1", { isCollection: true, mtime: new Date() });
+        mockServer.files.set("/NoteBerg/notebooks/nb1/notes", {
+          isCollection: true,
+          mtime: new Date(),
+        });
+
+        let activeUploads = 0;
+        let maxConcurrentUploads = 0;
+        const realFetch = fetch.getMockImplementation();
+        fetch.mockImplementation(async (url, init) => {
+          if (init?.method === "MKCOL" && String(url).includes("/uploads/")) {
+            activeUploads++;
+            maxConcurrentUploads = Math.max(maxConcurrentUploads, activeUploads);
+            await new Promise((r) => setTimeout(r, 10));
+          }
+          try {
+            return await realFetch(url, init);
+          } finally {
+            if (init?.method === "MOVE" && String(url).includes("/uploads/")) {
+              activeUploads--;
+            }
+          }
+        });
+
+        const blobs = new Map([
+          ["f-big-1", fakeBlob("A")],
+          ["f-big-2", fakeBlob("B")],
+        ]);
+        getFile.mockImplementation(async (id) => blobs.get(id) ?? null);
+
+        const note = {
+          id: "note-budget-upload",
+          notebookId: "nb1",
+          title: "Two big files",
+          media: [
+            { id: "m1", fileId: "f-big-1", type: "pdf-page" },
+            { id: "m2", fileId: "f-big-2", type: "pdf-page" },
+          ],
+          modified: Date.now(),
+        };
+
+        const result = await syncNotes([note]);
+        expect(result.uploaded).toBe(1);
+        expect(maxConcurrentUploads).toBe(1);
+      });
+
+      it("reserves twice the bytes for an encrypting provider (ciphertext and plaintext coexist)", async () => {
+        // Two 36 MiB files exceed half of the 64 MiB MAX_INFLIGHT_MEDIA_BYTES budget,
+        // so the second upload must wait until the first finishes and releases its budget.
+        const fileSize = 20 * 1024 * 1024;
+        const fakeBlob = (label) => {
+          const blob = new Blob([label], { type: "application/octet-stream" });
+          Object.defineProperty(blob, "size", { value: fileSize });
+          blob.slice = () => new Blob([label]);
+          return blob;
+        };
+        mockServer.files.set("/NoteBerg/notebooks/nb1", { isCollection: true, mtime: new Date() });
+        mockServer.files.set("/NoteBerg/notebooks/nb1/notes", {
+          isCollection: true,
+          mtime: new Date(),
+        });
+
+        let activeUploads = 0;
+        let maxConcurrentUploads = 0;
+        const realFetch = fetch.getMockImplementation();
+        fetch.mockImplementation(async (url, init) => {
+          if (init?.method === "MKCOL" && String(url).includes("/uploads/")) {
+            activeUploads++;
+            maxConcurrentUploads = Math.max(maxConcurrentUploads, activeUploads);
+            await new Promise((r) => setTimeout(r, 10));
+          }
+          try {
+            return await realFetch(url, init);
+          } finally {
+            if (init?.method === "MOVE" && String(url).includes("/uploads/")) {
+              activeUploads--;
+            }
+          }
+        });
+
+        const blobs = new Map([
+          ["f-big-1", fakeBlob("A")],
+          ["f-big-2", fakeBlob("B")],
+        ]);
+        getFile.mockImplementation(async (id) => blobs.get(id) ?? null);
+
+        const note = {
+          id: "note-budget-upload-enc",
+          notebookId: "nb1",
+          title: "Two big files",
+          media: [
+            { id: "m1", fileId: "f-big-1", type: "pdf-page" },
+            { id: "m2", fileId: "f-big-2", type: "pdf-page" },
+          ],
+          modified: Date.now(),
+        };
+
+        // 2 x 20 MiB fits the 64 MiB budget as is, but not at double the size
+        const active = getProvider();
+        active.encrypted = true;
+        try {
+          const result = await syncNotes([note]);
+          expect(result.uploaded).toBe(1);
+        } finally {
+          delete active.encrypted;
+        }
+        expect(maxConcurrentUploads).toBe(1);
+      });
+    });
+
+    describe("reading local files only for what is uploaded", () => {
+      // As in storage.js: the type and size come from the record, without reading the file
+      let delegating;
+      beforeEach(() => {
+        delegating = getFileInfo.getMockImplementation();
+        getFileInfo.mockImplementation(async () => ({ type: "text/plain", size: 4 }));
+      });
+      afterEach(() => {
+        getFileInfo.mockImplementation(delegating);
+      });
+
+      const seedNotesFolder = () => {
+        mockServer.files.set("/NoteBerg/notebooks/nb1", { isCollection: true, mtime: new Date() });
+        mockServer.files.set("/NoteBerg/notebooks/nb1/notes", {
+          isCollection: true,
+          mtime: new Date(),
+        });
+      };
+
+      it("does not read (or decrypt) a file the server already has", async () => {
+        seedNotesFolder();
+        const media = "/NoteBerg/notebooks/nb1/notes/note-has-it_media";
+        mockServer.files.set(media, { isCollection: true, mtime: new Date() });
+        mockServer.files.set(`${media}/on-server.bin`, { content: "data", mtime: new Date() });
+        const note = {
+          id: "note-has-it",
+          notebookId: "nb1",
+          title: "Already uploaded",
+          media: [
+            { id: "m1", fileId: "on-server", type: "image" },
+            { id: "m2", fileId: "new-one", type: "image" },
+          ],
+          modified: Date.now(),
+        };
+
+        const result = await syncNotes([note]);
+        expect(result.uploaded).toBe(1);
+        expect(getFile.mock.calls.map(([id]) => id).filter((id) => id === "on-server")).toEqual([]);
+        expect(getFile).toHaveBeenCalledWith("new-one");
+        expect(mockServer.files.has(`${media}/new-one.bin`)).toBe(true);
+      });
+
+      it("skips a file that cannot be decrypted, and still uploads the note and its other files", async () => {
+        seedNotesFolder();
+        const unreadable = Object.assign(new Error("Wrong key, or the data was changed"), {
+          name: "CryptoError",
+          code: "decrypt_failed",
+        });
+        getFile.mockImplementation(async (id) => {
+          if (id === "other-key") throw unreadable;
+          return new Blob(["fine"], { type: "text/plain" });
+        });
+        const note = {
+          id: "note-unreadable",
+          notebookId: "nb1",
+          title: "One unreadable file",
+          media: [
+            { id: "m1", fileId: "other-key", type: "image" },
+            { id: "m2", fileId: "readable", type: "image" },
+          ],
+          modified: Date.now(),
+        };
+
+        const result = await syncNotes([note]);
+        expect(result.uploaded).toBe(1);
+        const media = "/NoteBerg/notebooks/nb1/notes/note-unreadable_media";
+        expect(mockServer.files.has(`${media}/readable.bin`)).toBe(true);
+        expect(mockServer.files.has(`${media}/other-key.bin`)).toBe(false);
+        expect(mockServer.files.has("/NoteBerg/notebooks/nb1/notes/note-unreadable.json")).toBe(
+          true,
+        );
+      });
+
+      it("does not count the note's media as synced while the app is locked", async () => {
+        seedNotesFolder();
+        getFile.mockRejectedValue(new Error("App is locked - cannot access encryption key"));
+        const note = {
+          id: "note-locked",
+          notebookId: "nb1",
+          title: "Locked",
+          media: [{ id: "m1", fileId: "f1", type: "image" }],
+          modified: Date.now(),
+        };
+
+        const result = await syncNotes([note]);
+        expect(result.uploaded).toBe(0);
       });
     });
 

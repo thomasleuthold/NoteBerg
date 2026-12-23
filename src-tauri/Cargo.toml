@@ -1,6 +1,6 @@
 [package]
 name = "noteberg"
-version = "0.5.44"
+version = "0.5.45"
 description = "A note-taking app supporting handwritten notes, text, and drawings"
 authors = ["you"]
 edition = "2021"
@@ -28,16 +28,24 @@ tauri-runtime-wry = "=2.11.4"
 # tauri-runtime-wry=2.11.4). Pinning all three to the same number, as a prior
 # version of this file did, only works by coincidence and will fail resolution
 # the next time their release cadences diverge further.
-tauri-plugin-http = "2"
+# `unsafe-headers` lets a request drop the Origin header: the plugin adds the
+# webview's origin to every request, and Microsoft's token endpoint refuses that
+# (AADSTS90023). Only the OneDrive client uses it (sync_providers/onedrive/http.js).
+tauri-plugin-http = { version = "2", features = ["unsafe-headers"] }
 tauri-plugin-shell = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-zip = { version = "8.6.0", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs"] }
+zip = { version = "9.10.0", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.15"
+
+# Receives the OAuth sign-in redirect on Android (the intent filter for
+# eu.noteberg.app://oauth is generated from tauri.conf.json, plugins.deep-link).
+[target.'cfg(target_os = "android")'.dependencies]
+tauri-plugin-deep-link = "2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 ureq = "2"
@@ -45,9 +53,16 @@ webview2-com = "0.38"
 windows-core = "0.61"
 windows = { version = "0.58", features = ["Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Threading"] }
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
+# MCP server (mcp.rs)
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+tiny_http = "0.12"
+
+# Native recording (desktop_audio in lib.rs). On Linux cpal uses ALSA, so building
+# needs libasound2-dev; PipeWire and PulseAudio are reached through their ALSA plugin.
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 cpal = "0.15"
 hound = "3"
-tiny_http = "0.12"
 rtrb = "0.4.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]

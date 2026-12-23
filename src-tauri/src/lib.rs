@@ -1,32 +1,35 @@
 use std::sync::Mutex;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::sync::OnceLock;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 mod mcp;
 
 // Platform-independent (pure arithmetic, no I/O), so it builds and its unit
 // tests run on every target — including Android, whose Kotlin AudioDsp port must
 // stay behaviourally identical to it.
 mod audio_dsp;
-// Windows only: `hound` is a Windows-target dependency, and the encoders here
-// are for the cpal capture path. Android encodes in Kotlin via MediaCodec and
-// never reaches this module.
-#[cfg(target_os = "windows")]
+// Windows and Linux only: the encoders here are for the cpal capture path.
+// Android encodes in Kotlin via MediaCodec and never reaches this module.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod audio_encoder;
 mod backup;
 mod nc_upload;
+// OAuth sign-in redirect on desktop (a loopback listener); Android uses a deep link
+#[cfg(not(target_os = "android"))]
+mod oauth;
 
-// ── Windows native audio recording ───────────────────────────────────────────
+// ── Desktop native audio recording (Windows, Linux) ──────────────────────────
 //
-// cpal (WASAPI) capture → lock-free ring → worker thread → DSP → encoder.
+// cpal (WASAPI on Windows, ALSA on Linux) capture → lock-free ring → worker thread → DSP → encoder.
 // The capture callback only copies into the ring: no allocation, no locks and
 // no file I/O run in the real-time context. Encoding is AAC/MP4 via Media
-// Foundation, falling back to WAV where MF is unavailable.
+// Foundation, falling back to WAV where MF is unavailable. Linux always writes
+// WAV: no AAC encoder can be relied on to be installed there.
 // State is held in a global Mutex so the stateless Tauri commands can access it.
 
-#[cfg(target_os = "windows")]
-mod win_audio {
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod desktop_audio {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -66,6 +69,7 @@ mod win_audio {
     /// idle system, so a failure here (missing service, restricted
     /// environment) is not fatal — it only gives up the extra scheduling
     /// headroom, logged once rather than failing the recording.
+    #[cfg(target_os = "windows")]
     fn register_mmcss() -> Option<windows::Win32::Foundation::HANDLE> {
         use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
         let mut task_index: u32 = 0;
@@ -75,7 +79,7 @@ mod win_audio {
         match handle {
             Ok(h) if !h.is_invalid() => Some(h),
             _ => {
-                eprintln!("[WinAudio] MMCSS registration failed; continuing without it");
+                eprintln!("[DesktopAudio] MMCSS registration failed; continuing without it");
                 None
             }
         }
@@ -84,6 +88,7 @@ mod win_audio {
     /// RAII guard that reverts `register_mmcss` on drop, so every return path
     /// out of the worker closure (including an early `?` on encoder failure)
     /// releases the registration without needing to repeat the revert call.
+    #[cfg(target_os = "windows")]
     struct MmcssGuard(Option<windows::Win32::Foundation::HANDLE>);
 
     // SAFETY: the wrapped HANDLE is an opaque MMCSS registration token, never
@@ -91,8 +96,10 @@ mod win_audio {
     // which is safe to call from any thread. Needed because HANDLE wraps a raw
     // pointer and is therefore !Send by default, but this one is moved into
     // the cpal capture closure, which must be Send.
+    #[cfg(target_os = "windows")]
     unsafe impl Send for MmcssGuard {}
 
+    #[cfg(target_os = "windows")]
     impl Drop for MmcssGuard {
         fn drop(&mut self) {
             if let Some(h) = self.0 {
@@ -167,7 +174,68 @@ mod win_audio {
     /// large enough that the DSP call and the WAV writes amortise well.
     const WORKER_CHUNK: usize = 4096;
 
+    /// Wait until the capture callback has run once; false if it never does.
+    ///
+    /// With PipeWire or PulseAudio the ALSA `default` device opens and starts
+    /// even when the system has no microphone, and then never delivers a
+    /// sample: the user would go on "recording" nothing. Real devices deliver
+    /// within a fraction of a second; remote and Bluetooth ones take longer.
+    #[cfg(target_os = "linux")]
+    fn wait_for_first_buffer(capturing: &AtomicBool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !capturing.load(Ordering::Relaxed) {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        true
+    }
+
+    /// `open`, bounded in time.
+    ///
+    /// Opening an ALSA device is not guaranteed to return: PipeWire's plugin
+    /// waits inside `snd_pcm_prepare` until its stream is connected, which
+    /// never happens if there is no source to connect it to. The command (and
+    /// the UI waiting on it) must not hang with it, so the open runs on its own
+    /// thread. A blocked call cannot be cancelled; that thread is abandoned,
+    /// and cleans up after itself should the open succeed after all. The next
+    /// app start sweeps its empty temp file otherwise.
+    #[cfg(target_os = "linux")]
     pub fn start(aggressiveness: f32) -> Result<RecordingState, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        std::thread::Builder::new()
+            .name("noteberg-open".into())
+            .spawn(move || {
+                if let Err(std::sync::mpsc::SendError(Ok(mut state))) = tx.send(open(aggressiveness)) {
+                    let _ = state.finish();
+                    if let Some(path) = state.path.take() {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            })
+            .map_err(|e| format!("Failed to spawn audio thread: {e}"))?;
+        // Longer than wait_for_first_buffer, which gives the cleaner failure.
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_else(|_| {
+            Err("No audio input device found (opening the default input timed out)".into())
+        }).map_err(|e| {
+            // ENOENT, ENXIO, ENODEV: how ALSA and its PipeWire plugin report
+            // that there is no source. The wording is what RecordingManager.js
+            // recognizes; the errno is matched because its text is localized.
+            if ["(2)", "(6)", "(19)"].iter().any(|errno| e.contains(errno)) {
+                format!("No audio input device found ({e})")
+            } else {
+                e
+            }
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn start(aggressiveness: f32) -> Result<RecordingState, String> {
+        open(aggressiveness)
+    }
+
+    fn open(aggressiveness: f32) -> Result<RecordingState, String> {
         let host = cpal::default_host();
         let device = host.default_input_device()
             .ok_or_else(|| "No audio input device found".to_string())?;
@@ -199,6 +267,8 @@ mod win_audio {
         // playback, not just a click at the drop point.
         let lost_frames = Arc::new(AtomicU64::new(0));
         let worker_failed = Arc::new(AtomicBool::new(false));
+        // Set by the first capture callback; see wait_for_first_buffer.
+        let capturing = Arc::new(AtomicBool::new(false));
 
         let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
 
@@ -232,6 +302,7 @@ mod win_audio {
                 .spawn(move || -> Result<(), String> {
                     // Held for the worker's lifetime; reverted on drop
                     // regardless of which return path is taken below.
+                    #[cfg(target_os = "windows")]
                     let _mmcss_guard = MmcssGuard(register_mmcss());
 
                     // AAC/MP4 where Media Foundation is available, WAV otherwise.
@@ -254,7 +325,7 @@ mod win_audio {
                     // the meter poll can tell the UI rather than failing silently.
                     let mut mark_failed = |e: String| -> String {
                         worker_failed.store(true, Ordering::Release);
-                        eprintln!("[WinAudio] worker stopped: {e}");
+                        eprintln!("[DesktopAudio] worker stopped: {e}");
                         e
                     };
 
@@ -439,6 +510,7 @@ mod win_audio {
                 let paused = Arc::clone(&paused);
                 let overruns = Arc::clone(&overruns);
                 let lost_frames = Arc::clone(&lost_frames);
+                let capturing = Arc::clone(&capturing);
                 let ch = channels.max(1) as usize;
                 // Registered on the callback's own first invocation, not here:
                 // cpal owns and spawns the thread this closure runs on, so it
@@ -447,17 +519,20 @@ mod win_audio {
                 // dropping the stream (which owns this closure) reverts it.
                 // The one syscall this costs runs only on the first callback,
                 // never a real-time cost afterwards.
+                #[cfg(target_os = "windows")]
                 let mmcss_guard: std::cell::RefCell<Option<MmcssGuard>> =
                     std::cell::RefCell::new(None);
                 device.build_input_stream(
                     &config.into(),
                     move |data: &[$sample], _: &cpal::InputCallbackInfo| {
+                        #[cfg(target_os = "windows")]
                         {
                             let mut guard = mmcss_guard.borrow_mut();
                             if guard.is_none() {
                                 *guard = Some(MmcssGuard(register_mmcss()));
                             }
                         }
+                        capturing.store(true, Ordering::Relaxed);
                         if paused.load(Ordering::Relaxed) {
                             return;
                         }
@@ -479,7 +554,7 @@ mod win_audio {
                             lost_frames.fetch_add(lost as u64, Ordering::Relaxed);
                         }
                     },
-                    |e| eprintln!("[WinAudio] stream error: {e}"),
+                    |e| eprintln!("[DesktopAudio] stream error: {e}"),
                     None,
                 )
                 .map_err(|e| format!("Stream build error: {e}"))
@@ -510,6 +585,13 @@ mod win_audio {
             drop(stream);
             abort_worker!(running, worker, out_path);
             return Err(format!("Stream play error: {e}"));
+        }
+
+        #[cfg(target_os = "linux")]
+        if !wait_for_first_buffer(&capturing) {
+            drop(stream);
+            abort_worker!(running, worker, out_path);
+            return Err("No audio input device found (the default input delivers no audio)".into());
         }
 
         Ok(RecordingState {
@@ -708,13 +790,69 @@ async fn open_store_listing() -> Result<(), String> {
     Err("open_store_listing: only available on Android".into())
 }
 
-// ── Global recording state (Windows) ─────────────────────────────────────────
-#[cfg(target_os = "windows")]
-static WIN_RECORDING: OnceLock<Mutex<Option<win_audio::RecordingState>>> = OnceLock::new();
+#[derive(serde::Serialize, serde::Deserialize)]
+struct InstallSource {
+    installer: Option<String>,
+}
 
-#[cfg(target_os = "windows")]
-fn win_recording() -> &'static Mutex<Option<win_audio::RecordingState>> {
-    WIN_RECORDING.get_or_init(|| Mutex::new(None))
+/// The package that installed this app ("com.android.vending" for Google Play,
+/// None for a side-loaded APK). Only a Play install can be rated.
+#[tauri::command]
+#[cfg(target_os = "android")]
+async fn get_install_source(app: tauri::AppHandle) -> Result<InstallSource, String> {
+    use tauri::Manager;
+    app.state::<ReviewPlugin>()
+        .0
+        .run_mobile_plugin::<InstallSource>("getInstallSource", serde_json::json!({}))
+        .map_err(|e| format!("get_install_source: {}", e))
+}
+#[tauri::command]
+#[cfg(not(target_os = "android"))]
+async fn get_install_source() -> Result<InstallSource, String> {
+    Ok(InstallSource { installer: None })
+}
+
+// ── Global recording state (Windows, Linux) ──────────────────────────────────
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+static DESKTOP_RECORDING: OnceLock<Mutex<Option<desktop_audio::RecordingState>>> = OnceLock::new();
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn desktop_recording() -> &'static Mutex<Option<desktop_audio::RecordingState>> {
+    DESKTOP_RECORDING.get_or_init(|| Mutex::new(None))
+}
+
+/// A start in progress. `desktop_audio::start` runs without the lock (it can take
+/// seconds on Linux), so the slot is reserved with this instead: a second start
+/// meanwhile is refused rather than overwriting the first one's state.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+static DESKTOP_RECORDING_STARTING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Holds the reservation of a start; released when dropped, on every path out.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+struct StartReservation;
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+impl StartReservation {
+    fn take() -> Result<Self, String> {
+        use std::sync::atomic::Ordering;
+        // Checked under the lock, so a recording that is just being stored is seen
+        let guard = desktop_recording().lock().unwrap();
+        if guard.is_some() {
+            return Err("A recording is already in progress".into());
+        }
+        if DESKTOP_RECORDING_STARTING.swap(true, Ordering::SeqCst) {
+            return Err("A recording is already starting".into());
+        }
+        Ok(StartReservation)
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+impl Drop for StartReservation {
+    fn drop(&mut self) {
+        DESKTOP_RECORDING_STARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Start native audio recording.
@@ -732,26 +870,28 @@ async fn native_audio_start(app: tauri::AppHandle, aggressiveness: f32) -> Resul
         .map_err(|e| format!("native_audio_start: {}", e))
 }
 #[tauri::command]
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 async fn native_audio_start(aggressiveness: f32) -> Result<serde_json::Value, String> {
     // Replacing a live recording would drop its RecordingState without joining
-    // the worker, leaking the thread and the open output file.
-    if win_recording().lock().unwrap().is_some() {
-        return Err("A recording is already in progress".into());
-    }
-    let state = win_audio::start(aggressiveness)?;
+    // the worker, leaking the thread and the open output file. That includes one
+    // still starting (a double tap while a slow device opens).
+    let _reservation = StartReservation::take()?;
+    let state = desktop_audio::start(aggressiveness)?;
     // The encoder picks AAC or falls back to WAV; the extension says which.
     let pipeline = match state.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()) {
         Some("m4a") => "windowsAac",
+        _ if cfg!(target_os = "linux") => "linuxWav",
         _ => "windowsWav",
     };
-    *win_recording().lock().unwrap() = Some(state);
+    // Stored before the reservation is released (it drops at the end of scope)
+    *desktop_recording().lock().unwrap() = Some(state);
     Ok(serde_json::json!({ "pipeline": pipeline }))
 }
 #[tauri::command]
-#[cfg(not(any(target_os = "android", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
 async fn native_audio_start(_aggressiveness: f32) -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({ "pipeline": "none" }))
+    // Must fail: reporting success lets the UI "record" into nothing.
+    Err("Recording is not supported on this platform".into())
 }
 
 /// Live-update the auto-gain aggressiveness (0.0-1.0) of the recording in
@@ -768,15 +908,15 @@ async fn native_audio_set_aggressiveness(app: tauri::AppHandle, aggressiveness: 
         .map_err(|e| format!("native_audio_set_aggressiveness: {}", e))
 }
 #[tauri::command]
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 async fn native_audio_set_aggressiveness(aggressiveness: f32) -> Result<(), String> {
-    if let Some(state) = win_recording().lock().unwrap().as_ref() {
+    if let Some(state) = desktop_recording().lock().unwrap().as_ref() {
         state.aggressiveness.store(aggressiveness);
     }
     Ok(())
 }
 #[tauri::command]
-#[cfg(not(any(target_os = "android", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
 async fn native_audio_set_aggressiveness(_aggressiveness: f32) -> Result<(), String> {
     Ok(())
 }
@@ -792,9 +932,9 @@ async fn native_audio_stop(app: tauri::AppHandle) -> Result<serde_json::Value, S
         .map_err(|e| format!("native_audio_stop: {}", e))
 }
 #[tauri::command]
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 async fn native_audio_stop() -> Result<serde_json::Value, String> {
-    let mut guard = win_recording().lock().unwrap();
+    let mut guard = desktop_recording().lock().unwrap();
     let mut state = guard.take().ok_or("Not recording")?;
     // Stops capture, drains the ring and finalizes the WAV on the worker thread.
     let overruns = state.finish()?;
@@ -802,7 +942,7 @@ async fn native_audio_stop() -> Result<serde_json::Value, String> {
         // Audio was lost: the worker could not keep up with the capture callback.
         // Surfaced here because cpal swallows WASAPI's discontinuity flag, which
         // is what made the old in-callback drops invisible (F3).
-        eprintln!("[WinAudio] {overruns} buffer(s) dropped during recording");
+        eprintln!("[DesktopAudio] {overruns} buffer(s) dropped during recording");
     }
     let path = state.path.take().ok_or("No recording path")?;
     // The encoder chose the extension (AAC/MP4 normally, WAV where Media
@@ -815,7 +955,7 @@ async fn native_audio_stop() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "path": path_str, "mimeType": mime_type }))
 }
 #[tauri::command]
-#[cfg(not(any(target_os = "android", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
 async fn native_audio_stop() -> Result<serde_json::Value, String> { Err("not supported".into()) }
 
 /// Validate that `path` points at a recording file we created: a flat file
@@ -995,9 +1135,9 @@ async fn native_audio_get_amplitude(app: tauri::AppHandle) -> Result<serde_json:
         .map_err(|e| format!("native_audio_get_amplitude: {}", e))
 }
 #[tauri::command]
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 async fn native_audio_get_amplitude() -> Result<serde_json::Value, String> {
-    let guard = win_recording().lock().unwrap();
+    let guard = desktop_recording().lock().unwrap();
     let amplitude = guard.as_ref()
         .map(|s| s.amplitude.load())
         .unwrap_or(0.0);
@@ -1010,7 +1150,7 @@ async fn native_audio_get_amplitude() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "amplitude": amplitude, "failed": failed }))
 }
 #[tauri::command]
-#[cfg(not(any(target_os = "android", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
 async fn native_audio_get_amplitude() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "amplitude": 0.0 }))
 }
@@ -1026,16 +1166,16 @@ async fn native_audio_pause(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("native_audio_pause: {}", e))
 }
 #[tauri::command]
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 async fn native_audio_pause() -> Result<(), String> {
-    let guard = win_recording().lock().unwrap();
+    let guard = desktop_recording().lock().unwrap();
     if let Some(s) = guard.as_ref() {
         s.paused.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     Ok(())
 }
 #[tauri::command]
-#[cfg(not(any(target_os = "android", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
 async fn native_audio_pause() -> Result<(), String> { Ok(()) }
 
 /// Resume native audio recording.
@@ -1049,16 +1189,16 @@ async fn native_audio_resume(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("native_audio_resume: {}", e))
 }
 #[tauri::command]
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 async fn native_audio_resume() -> Result<(), String> {
-    let guard = win_recording().lock().unwrap();
+    let guard = desktop_recording().lock().unwrap();
     if let Some(s) = guard.as_ref() {
         s.paused.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     Ok(())
 }
 #[tauri::command]
-#[cfg(not(any(target_os = "android", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
 async fn native_audio_resume() -> Result<(), String> { Ok(()) }
 
 /// Cancel native audio recording (discard result).
@@ -1072,9 +1212,9 @@ async fn native_audio_cancel(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("native_audio_cancel: {}", e))
 }
 #[tauri::command]
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 async fn native_audio_cancel() -> Result<(), String> {
-    let mut guard = win_recording().lock().unwrap();
+    let mut guard = desktop_recording().lock().unwrap();
     if let Some(mut state) = guard.take() {
         // Join the worker before deleting: it still holds the WAV writer, and on
         // Windows the open handle would make the remove fail.
@@ -1084,7 +1224,7 @@ async fn native_audio_cancel() -> Result<(), String> {
     Ok(())
 }
 #[tauri::command]
-#[cfg(not(any(target_os = "android", target_os = "windows")))]
+#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "linux")))]
 async fn native_audio_cancel() -> Result<(), String> { Ok(()) }
 
 
@@ -1277,13 +1417,25 @@ pub fn run() {
             set_status_bar_appearance,
             get_safe_area_insets,
             open_store_listing,
-            #[cfg(target_os = "windows")]
+            get_install_source,
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             mcp::mcp_respond,
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             mcp::mcp_set_config,
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             mcp::mcp_get_status,
+            #[cfg(not(target_os = "android"))]
+            oauth::oauth_loopback_start,
+            #[cfg(not(target_os = "android"))]
+            oauth::oauth_loopback_wait,
+            #[cfg(not(target_os = "android"))]
+            oauth::oauth_loopback_cancel,
         ]);
+
+    #[cfg(not(target_os = "android"))]
+    {
+        builder = builder.manage(oauth::LoopbackState::default());
+    }
 
     #[cfg(target_os = "android")]
     {
@@ -1293,6 +1445,9 @@ pub fn run() {
         builder = builder.plugin(status_bar_plugin());
         builder = builder.plugin(review_plugin());
         builder = builder.plugin(backup::android_plugin());
+        // OAuth sign-in redirect on Android: the browser returns through a deep link
+        // (eu.noteberg.app://oauth/...); desktop uses the loopback listener in oauth.rs.
+        builder = builder.plugin(tauri_plugin_deep_link::init());
     }
 
     builder
@@ -1304,9 +1459,18 @@ pub fn run() {
                 // It existed so getUserMedia could find a device; Windows now
                 // records through cpal/WASAPI in-process, which needs no
                 // ConsentStore entry.
-                spawn_recognition_sidecar(_app)?;
-                mcp::start(_app);
+                // Not awaited here: starting a 120 MB, freshly built executable can take
+                // seconds on its first run (virus scanner), and this hook runs before the
+                // page loads. Recognition tolerates the sidecar coming up late.
+                let app_handle = _app.handle().clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = spawn_recognition_sidecar(&app_handle) {
+                        eprintln!("[Recognition] Could not start the sidecar: {}", e);
+                    }
+                });
             }
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+            mcp::start(_app);
             // Clear temp files from a run that was killed mid-recording. The
             // OS temp dir is shared, the Android cache dir is app-private; the
             // sweep is stricter about what it matches in the former.
@@ -1329,12 +1493,12 @@ pub fn run() {
             Ok(())
         })
         // Grant WebView2 microphone permission once the page has loaded (webview is ready).
-        .on_page_load(|webview, _payload| {
+        .on_page_load(|_webview, _payload| {
             #[cfg(target_os = "windows")]
             {
                 if PERMISSIONS_GRANTED.set(()).is_ok() {
                     eprintln!("[Permissions] on_page_load fired, calling with_webview");
-                    match webview.with_webview(grant_media_permissions) {
+                    match _webview.with_webview(grant_media_permissions) {
                         Ok(_) => eprintln!("[Permissions] with_webview dispatched OK"),
                         Err(e) => eprintln!("[Permissions] with_webview ERROR: {:?}", e),
                     }
@@ -1348,7 +1512,7 @@ pub fn run() {
 /// Ensure a recognition service is available on Windows.
 /// Always spawns the sidecar on port 5089.
 #[cfg(target_os = "windows")]
-fn spawn_recognition_sidecar(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+fn spawn_recognition_sidecar(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::Manager;
     use tauri_plugin_shell::ShellExt;
 
@@ -1402,7 +1566,7 @@ fn spawn_recognition_sidecar(app: &tauri::App) -> Result<(), Box<dyn std::error:
     // to 10s. The recognition URL stays empty until the sidecar answers; recognition
     // is only triggered on note-close/post-sync (never at page load), so a few-second
     // delay is harmless and the layer already tolerates an empty URL.
-    let app_handle = app.handle().clone();
+    let app_handle = app.clone();
     let check_url = format!("{}/recognize", url);
     std::thread::spawn(move || {
         for i in 0..20 {
@@ -1507,6 +1671,52 @@ fn grant_media_permissions(webview: tauri::webview::PlatformWebview) {
 mod tests {
     use super::validate_recording_path;
     use std::fs;
+
+    /// The only test that touches the start reservation (a global), so it cannot race another.
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn a_second_start_is_refused_while_the_first_is_starting() {
+        let first = super::StartReservation::take().unwrap();
+        let second = super::StartReservation::take().err().unwrap();
+        assert!(second.contains("already starting"), "{second}");
+        drop(first);
+        // Released on every path out of the first start, a failed one included
+        let again = super::StartReservation::take();
+        assert!(again.is_ok());
+    }
+
+    /// Records from the real default microphone, so it needs audio hardware:
+    /// `cargo test --lib records_from_the_default_input -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn records_from_the_default_input() {
+        use std::sync::atomic::Ordering;
+        let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+
+        let mut state = super::desktop_audio::start(0.0).unwrap();
+        wait(2000);
+        let amplitude = state.amplitude.load();
+        state.paused.store(true, Ordering::Relaxed);
+        wait(1000);
+        state.paused.store(false, Ordering::Relaxed);
+        wait(1000);
+        let dropped = state.finish().unwrap();
+
+        let path = state.path.take().unwrap();
+        println!("{} dropped={dropped} amplitude={amplitude}", path.display());
+        assert!(!state.worker_failed.load(Ordering::Relaxed));
+        // Windows writes AAC, whose length cannot be read without a decoder
+        if path.extension().unwrap() == "wav" {
+            let reader = hound::WavReader::open(&path).unwrap();
+            let seconds = reader.len() as f32 / reader.spec().sample_rate as f32;
+            println!("{seconds:.2} s at {} Hz", reader.spec().sample_rate);
+            assert!((2.5..3.5).contains(&seconds), "the pause must not be recorded");
+        }
+        if std::env::var_os("KEEP_RECORDING").is_none() {
+            fs::remove_file(&path).unwrap();
+        }
+    }
 
     #[test]
     fn accepts_a_recording_file_in_an_allowed_dir() {

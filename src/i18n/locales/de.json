@@ -55,6 +55,7 @@
       "placeholder": "Notizen durchsuchen...",
       "button": "Suchen",
       "searching": "Suche läuft...",
+      "readingPdf": "PDF {{pdf}} von {{pdfs}} wird gelesen, Seite {{page}} von {{pages}}",
       "noResults": "Keine Notizen gefunden, die deiner Suche entsprechen.",
       "clearTitle": "Suche löschen",
       "foundInText": "Im Text gefunden",
@@ -126,7 +127,9 @@
       "about": "Über",
       "aiProvider": "KI-Zugang",
       "backup": "Sicherung",
-      "tasks": "Aufgaben"
+      "tasks": "Aufgaben",
+      "syncProvider": "Sync-Dienst",
+      "cloud": "{{service}}-Sync"
     },
     "appearance": {
       "theme": "Design",
@@ -159,7 +162,7 @@
     },
     "security": {
       "encryptLocal": "Lokale Daten verschlüsseln",
-      "encryptLocalDesc": "Notizen, die lokal auf diesem Gerät gespeichert sind, verschlüsseln"
+      "encryptLocalDesc": "Verschlüsselt den Inhalt deiner Notizen auf diesem Gerät, einschließlich PDFs, Bildern und Aufnahmen. Titel werden nicht verschlüsselt."
     },
     "sharing": {
       "descApp": "Notizbücher mit anderen Nextcloud-Nutzern teilen und gemeinsam daran arbeiten. Ausgeschaltet werden mit dir geteilte Notizbücher in diesem Browser ausgeblendet; nichts wird gelöscht.",
@@ -328,7 +331,7 @@
       "searchAllPlaceholder": "Alle Modelle durchsuchen…"
     },
     "mcp": {
-      "windowsOnly": "Der MCP-Server ist nur in der Windows-App verfügbar.",
+      "desktopOnly": "Der MCP-Server ist nur in der Desktop-App verfügbar.",
       "enableLabel": "MCP-Server aktivieren",
       "enableDesc": "Ermöglicht KI-Assistenten (z. B. Claude Desktop), über eine lokale, tokengeschützte Verbindung auf Ihre Notizbücher und Notizen zuzugreifen. Standardmäßig deaktiviert.",
       "statusLabel": "Status",
@@ -405,7 +408,7 @@
       "purgeLocalDesc": "Löscht ALLE lokalen Notizbücher und Notizen von diesem Gerät.",
       "purgeLocalBtn": "Lokale Daten löschen",
       "resetPasswordConfirmTitle": "Master-Passwort zurücksetzen",
-      "resetPasswordConfirmMsg": "⚠️ Dies löscht dein Master-Passwort und die Verschlüsselungsschlüssel.<br><br>Nach dem Zurücksetzen musst du ein neues Master-Passwort festlegen, um die Verschlüsselung zu verwenden.<br><br><strong>Hinweis:</strong> Verschlüsselte Notizen bleiben verschlüsselt und können ohne das ursprüngliche Passwort nicht entschlüsselt werden.",
+      "resetPasswordConfirmMsg": "⚠️ Dies löscht dein Master-Passwort und die Verschlüsselungsschlüssel.<br><br>Nach dem Zurücksetzen musst du ein neues Master-Passwort festlegen, um die Verschlüsselung zu verwenden.<br><br><strong>Hinweis:</strong> Deine Notizen und Dateien werden zuerst entschlüsselt. Kann die App das aktuelle Passwort nicht aus deinem System lesen, sind sie nicht wiederherstellbar.",
       "resetPasswordConfirmBtn": "Passwort zurücksetzen",
       "resetPasswordSuccessTitle": "Master-Passwort zurückgesetzt",
       "resetPasswordSuccessMsg": "✓ Master-Passwort wurde gelöscht. Du kannst jetzt ein neues Passwort festlegen, indem du die Verschlüsselung aktivierst.",
@@ -436,8 +439,8 @@
     },
     "encryption": {
       "enabledLocalTitle": "Verschlüsselung aktiviert",
-      "enabledLocalMsg": "✓ Master-Passwort erstellt und lokale Datenverschlüsselung aktiviert. Neue Notizen werden verschlüsselt.",
-      "disabledLocalMsg": "Lokale Datenverschlüsselung deaktiviert. Bereits verschlüsselte Notizen bleiben verschlüsselt.",
+      "enabledLocalMsg": "✓ Lokale Datenverschlüsselung aktiviert. Vorhandene Notizen und Dateien werden jetzt im Hintergrund verschlüsselt.",
+      "disabledLocalMsg": "Lokale Datenverschlüsselung deaktiviert. Verschlüsselte Notizen und Dateien werden jetzt im Hintergrund entschlüsselt.",
       "updatedTitle": "Verschlüsselungseinstellung aktualisiert"
     },
     "help": {
@@ -451,6 +454,10 @@
       "intro": "Einmal einrichten — alle KI-Funktionen können es dann nutzen.",
       "providerLabel": "Anbieter",
       "providerDesc": "Welchen KI-Dienst dieses Gerät erreichen darf",
+      "allowHttpLabel": "Einfaches HTTP erlauben",
+      "allowHttpDesc": "Endpunkte über einfaches http erlauben, z. B. einen Modellserver im lokalen Netzwerk. Die Übertragung ist unverschlüsselt. Standardmäßig aus.",
+      "allowHttpOffStoredEndpoint": "Ihr gespeicherter Endpunkt verwendet unverschlüsseltes http zu einem entfernten Server und wird abgelehnt, bis Sie auf https wechseln oder diese Option wieder aktivieren.",
+      "allowHttpSaveFailed": "Diese Einstellung konnte nicht gespeichert werden. Bitte versuchen Sie es erneut.",
       "providerNone": "Nicht konfiguriert",
       "providerOpenAi": "OpenAI-kompatibel (LM Studio, Ollama, Cloud-APIs)",
       "providerReplicate": "Replicate",
@@ -484,6 +491,83 @@
       "enablePrioritiesDesc": "Erlaubt das Festlegen von Prioritätsstufen für Aufgaben",
       "defaultSort": "Standard-Aufgabensortierung",
       "defaultSortDesc": "Anfängliche Sortierung in der Markierungs-Übersicht"
+    },
+    "syncProvider": {
+      "label": "Synchronisieren mit",
+      "desc": "Wähle den Dienst, der deine Notizen synchronisiert. Es wird immer nur einer genutzt.",
+      "switchTitle": "Sync-Dienst wechseln?",
+      "switchMsg": "Deine Notizen werden ab jetzt mit {{name}} synchronisiert. Die erste Synchronisierung lädt alles hoch. Deine Daten beim bisherigen Dienst bleiben dort.",
+      "switchBtn": "Wechseln",
+      "switchFailed": "Sync-Dienst konnte nicht gewechselt werden",
+      "cloudLimits": "Notizbuch-Freigabe und Live-Sync der geöffneten Notiz gibt es nur mit Nextcloud."
+    },
+    "cloud": {
+      "connectLabel": "Mit {{service}} verbinden",
+      "connectDesc": "Melde dich mit deinem {{company}}-Konto an. NoteBerg erhält nur Zugriff auf seinen eigenen Ordner in deinem {{service}}.",
+      "signIn": "Mit {{company}} anmelden",
+      "signInAgain": "Erneut anmelden",
+      "reauthLabel": "Erneut anmelden",
+      "reauthDesc": "Deine Anmeldung ist abgelaufen oder wurde widerrufen. Melde dich erneut an, um weiter zu synchronisieren.",
+      "cancel": "Abbrechen",
+      "waitingForBrowser": "Warte auf deine Anmeldung im Browser…",
+      "signInCancelled": "Anmeldung abgebrochen",
+      "connected": "Mit {{service}} verbunden",
+      "setupLabel": "Notizen mit einer Passphrase schützen",
+      "setupDesc": "Deine Notizen werden auf diesem Gerät verschlüsselt, bevor sie an {{service}} gehen. Wähle eine Passphrase; du gibst sie auf jedem Gerät einmal ein.",
+      "noRecovery": "Eine vergessene Passphrase lässt sich nicht wiederherstellen, und ohne sie sind deine synchronisierten Notizen nicht lesbar.",
+      "passphraseLabel": "Passphrase",
+      "passphraseConfirmLabel": "Passphrase wiederholen",
+      "setupBtn": "Passphrase festlegen",
+      "passphraseTooShort": "Die Passphrase braucht mindestens {{min}} Zeichen.",
+      "passphraseMismatch": "Die beiden Eingaben unterscheiden sich.",
+      "joinLabel": "Passphrase eingeben",
+      "joinDesc": "Die Notizen in diesem {{service}}-Ordner sind verschlüsselt. Gib die Passphrase ein, die du auf deinem ersten Gerät gewählt hast.",
+      "joinBtn": "Entsperren",
+      "wrongPassphrase": "Das ist nicht die richtige Passphrase.",
+      "blockedLabel": "Dieser Ordner ist nicht nutzbar",
+      "blockedDesc": "Der NoteBerg-Ordner in deinem {{service}} enthält bereits Daten, die nicht von NoteBerg verschlüsselt wurden. Lösche den Ordner in {{service}} oder melde dich ab und nutze ein anderes Konto.",
+      "unknownLabel": "{{service}} nicht erreichbar",
+      "unknownDesc": "NoteBerg konnte den Ordner nicht prüfen. Prüfe deine Verbindung und versuche es erneut.",
+      "retry": "Erneut versuchen",
+      "encryptedNote": "Deine Notizen werden verschlüsselt, bevor sie dieses Gerät verlassen.",
+      "syncNow": "Jetzt synchronisieren",
+      "syncing": "Synchronisiere…",
+      "syncComplete": "Fertig: {{uploaded}} hochgeladen, {{downloaded}} heruntergeladen, {{conflicts}} Konflikte",
+      "syncSkipped": "Sync übersprungen",
+      "syncFailed": "Synchronisierung fehlgeschlagen: {{message}}",
+      "testBtn": "Verbindung testen",
+      "testing": "Teste…",
+      "testOk": "Verbunden als {{email}}",
+      "step": {
+        "signin": "Anmeldung",
+        "reach": "Verbindung zu {{service}}",
+        "folder": "App-Ordner",
+        "encryption": "Passphrase"
+      },
+      "signOut": "Abmelden",
+      "signOutConfirm": "Auf diesem Gerät von {{service}} abmelden? Deine Notizen bleiben auf diesem Gerät und in {{service}}. Sind sie verschlüsselt, brauchst du deine Passphrase, um dich erneut zu verbinden.",
+      "chooseLabel": "Notizen in {{service}} verschlüsseln?",
+      "chooseDesc": "Lege fest, wie deine Notizen in {{service}} gespeichert werden. Du entscheidest einmal, für alle deine Geräte.",
+      "optEncrypt": "Meine Notizen verschlüsseln (empfohlen)",
+      "optEncryptDesc": "Notizen werden auf diesem Gerät verschlüsselt, bevor sie gesendet werden, sodass {{company}} sie nicht lesen kann. Du gibst die Passphrase einmal pro Gerät ein; eine vergessene Passphrase lässt sich nicht wiederherstellen.",
+      "optPlain": "Nicht verschlüsseln",
+      "optPlainDesc": "Notizen werden unverändert in {{service}} gespeichert. Es gibt keine Passphrase, die man sich merken muss, und die Dateien lassen sich in {{service}} lesen.",
+      "plainWarning": "{{company}} kann alles lesen, was du synchronisierst, von allen deinen Geräten. Das lässt sich später nur ändern, indem du den NoteBerg-Ordner in {{service}} löschst und neu synchronisierst.",
+      "setupPlainBtn": "Ohne Verschlüsselung synchronisieren",
+      "joinPlainLabel": "Dieser Ordner ist nicht verschlüsselt",
+      "joinPlainDesc": "Der NoteBerg-Ordner in deinem {{service}} wurde auf deinem ersten Gerät ohne Verschlüsselung eingerichtet. Dieses Gerät folgt dieser Entscheidung und speichert Notizen unverändert in {{service}}.",
+      "joinPlainBtn": "Ohne Verschlüsselung fortfahren",
+      "plainNote": "Deine Notizen werden unverschlüsselt in {{service}} gespeichert.",
+      "scopeMissing": "Der Zugriff auf {{service}} wurde nicht erteilt. Melde dich erneut an und aktiviere die Berechtigung, mit der NoteBerg seinen eigenen Speicher nutzen darf.",
+      "notConfigured": "Diese Version von NoteBerg kann sich nicht bei {{service}} anmelden: Eine für den Build nötige Einstellung fehlt."
+    },
+    "onedrive": {
+      "advanced": "Erweitert: eigene App-Registrierung verwenden",
+      "advancedDesc": "Für Organisationen mit eigener Microsoft-App-Registrierung. Leer lassen, um die von NoteBerg zu nutzen. Alle Geräte müssen dieselbe verwenden.",
+      "clientIdLabel": "Anwendungs-ID (Client-ID)",
+      "authorityLabel": "Mandant (ID oder Domäne)",
+      "saveConfig": "Speichern",
+      "configSaved": "Gespeichert. Gilt ab der nächsten Anmeldung."
     }
   },
   "modals": {
@@ -561,8 +645,8 @@
       "titleMigration": "🔒 Daten sichern",
       "titleNew": "🔒 Master-Passwort erstellen",
       "migrationHeading": "Wir verbessern deine Sicherheit!",
-      "migrationDesc": "Um deine Daten mit Verschlüsselung zu schützen, erstelle bitte ein Master-Passwort. Deine vorhandenen Daten werden automatisch verschlüsselt.",
-      "description": "Dein Master-Passwort verschlüsselt alle deine Daten. Wähle ein starkes Passwort, das du dir merken kannst.",
+      "migrationDesc": "Um den Inhalt deiner Notizen zu verschlüsseln, erstelle bitte ein Master-Passwort. Vorhandene Notizen und Dateien werden automatisch verschlüsselt. Titel werden nicht verschlüsselt.",
+      "description": "Dein Master-Passwort verschlüsselt den Inhalt deiner Notizen, einschließlich PDFs, Bildern und Aufnahmen. Titel werden nicht verschlüsselt. Wähle ein starkes Passwort, das du dir merken kannst.",
       "passwordLabel": "Master-Passwort",
       "passwordPlaceholder": "Master-Passwort eingeben",
       "confirmLabel": "Passwort bestätigen",
@@ -721,6 +805,7 @@
     "media": {
       "select": "Auswählen",
       "crop": "Zuschneiden",
+      "fitToPage": "An Seite anpassen",
       "sendToFront": "In den Vordergrund",
       "sendToBack": "In den Hintergrund",
       "delete": "Löschen"
@@ -742,8 +827,6 @@
     },
     "pdf": {
       "delete": "PDF löschen",
-      "deleteConfirmTitle": "PDF löschen",
-      "deleteConfirmMsg": "Möchtest du das PDF-Dokument wirklich entfernen? Dabei werden alle Seiten gelöscht.",
       "exportError": "PDF-Export fehlgeschlagen",
       "importError": "PDF-Import fehlgeschlagen",
       "exportProgressTitle": "PDF wird exportiert",
@@ -799,6 +882,50 @@
       "resize": "Ziehen, um die Breite zu ändern",
       "toolbarHint": "In einen Text tippen oder auf die Seite, um einen zu beginnen",
       "options": "Textfeld-Optionen"
+    },
+    "pages": {
+      "buttonTitle": "Seiten",
+      "menuDeletePage": "Diese Seite löschen",
+      "menuInsertBlank": "Leere Seite nach dieser Seite einfügen",
+      "menuAddFromPdf": "Seiten aus PDF nach dieser Seite hinzufügen",
+      "menuPages": "Seiten ...",
+      "dialogTitle": "Seiten",
+      "deleteSelected": "Löschen",
+      "addFromPdf": "Aus PDF ...",
+      "addBlank": "Leere Seite ...",
+      "targetLabel": "Einfügen",
+      "targetStart": "Am Anfang",
+      "targetEnd": "Am Ende",
+      "targetAfter": "Nach Seite {{n}}",
+      "selectionCount_one": "{{count}} ausgewählt",
+      "selectionCount_other": "{{count}} ausgewählt",
+      "pageLabel": "Seite {{n}}",
+      "blankLabel": "Leer",
+      "blankTitle": "Leere Seite einfügen",
+      "size": "Größe",
+      "sizeA4": "A4",
+      "sizeLetter": "US-Letter",
+      "orientation": "Ausrichtung",
+      "portrait": "Hochformat",
+      "landscape": "Querformat",
+      "insert": "Einfügen",
+      "selectTitle": "Seiten aus PDF hinzufügen",
+      "selectAll": "Alle",
+      "selectNone": "Keine",
+      "add": "Hinzufügen",
+      "resultRemoved_one": "{{count}} Seite entfernt",
+      "resultRemoved_other": "{{count}} Seiten entfernt",
+      "resultBlanked_one": "{{count}} Seite als leere Seite behalten, weil etwas darauf steht",
+      "resultBlanked_other": "{{count}} Seiten als leere Seiten behalten, weil etwas darauf steht",
+      "resultKept_one": "{{count}} leere Seite behalten, weil etwas darauf steht",
+      "resultKept_other": "{{count}} leere Seiten behalten, weil etwas darauf steht",
+      "refusedTitle": "Seiten nicht geändert",
+      "refusedRecognition": "Seiten können nicht geändert werden, solange die KI-Erkennung an dieser Notiz arbeitet.",
+      "undoHasContent": "Auf der hinzugefügten Seite steht inzwischen etwas, deshalb kann sie nicht entfernt werden. Löschen Sie zuerst, was darauf steht.",
+      "closedByChange": "Die Seiten wurden auf einem anderen Gerät geändert. Öffnen Sie „Seiten“ erneut, um sie zu sehen.",
+      "helpDeleted": "Gelöschte Seiten bleiben in der gespeicherten PDF-Datei. Eine Seite, auf der etwas steht, wird zur leeren Seite; löschen Sie sie erneut, sobald sie leer ist.",
+      "formatLabel": "Seitenformat",
+      "formatHelp": "Gilt für Seitenumbrüche, Export und Erkennung, solange die Notiz kein PDF hat. Die Tinte wird nicht verschoben."
     }
   },
   "recycleBin": {
@@ -859,7 +986,7 @@
     "progress": "{{current}} / {{total}}",
     "welcome": {
       "title": "Willkommen",
-      "body": "Deine Änderungen werden automatisch gespeichert — es gibt keine Speichern-Taste. Beim Schließen einer Notiz wird sie zudem mit Nextcloud synchronisiert, falls Sync eingerichtet ist."
+      "body": "Deine Änderungen werden automatisch gespeichert — es gibt keine Speichern-Taste. Beim Schließen einer Notiz wird sie zudem synchronisiert, falls Sync eingerichtet ist."
     },
     "pan": {
       "title": "Verschieben",
@@ -900,6 +1027,10 @@
     "firstTextBox": {
       "title": "Textfelder",
       "body": "Ein Tipp auf die Seite beginnt dort ein Textfeld. Mit dem Balken darüber verschieben Sie es, mit dem rechten Rand ändern Sie die Breite. Ein Tipp knapp unter einen Text schreibt ihn weiter."
+    },
+    "firstPages": {
+      "title": "Seiten",
+      "body": "Diese Schaltfläche gehört zur PDF-Seite, die Sie gerade sehen. Löschen Sie die Seite, fügen Sie danach eine leere Seite oder Seiten aus einem anderen PDF ein, oder öffnen Sie „Seiten“, um alle zu sehen. Wird eine Seite gelöscht, auf der etwas steht, wird sie zur leeren Seite, statt komplett entfernt zu werden, und jede Änderung lässt sich rückgängig machen. Wenn Sie geräteübergreifend synchronisieren, aktualisieren Sie alle Geräte auf 0.5.45 oder neuer, damit bearbeitete PDFs richtig angezeigt und exportiert werden."
     }
   },
   "backup": {
@@ -1149,5 +1280,26 @@
     "deletedByOwner": {
       "notice": "Die Person, der dieses Notizbuch gehört, hat diese Notiz gelöscht. Was du geschrieben hast, bleibt mit ihr in ihrem Papierkorb erhalten."
     }
+  },
+  "syncProgress": {
+    "listing": "Prüfe, was auf dem Server liegt…",
+    "downloading": "Lade herunter: {{done}} von {{total}} · {{percent}} % gesamt",
+    "checking": "Prüfe Notizen: {{done}} von {{total}} · {{percent}} % gesamt",
+    "comparing": "Vergleiche mit dem Server: {{done}} von {{total}} · {{percent}} % gesamt",
+    "uploading": "Lade hoch: {{done}} von {{total}} · {{percent}} % gesamt",
+    "saving": "Speichere: {{done}} von {{total}} · {{percent}} % gesamt"
+  },
+  "storageWarning": {
+    "writeFailedFull": "Letzte Änderungen konnten nicht gespeichert werden: Der Speicher dieses Geräts ist voll. Gib Speicherplatz frei. Diese Meldung bleibt, bis das Speichern wieder funktioniert.",
+    "writeFailedError": "Letzte Änderungen konnten wegen eines Speicherfehlers nicht gespeichert werden. Diese Meldung bleibt, bis das Speichern wieder funktioniert.",
+    "lowSpace": "Der Speicher dieses Geräts ist fast voll. Gib Speicherplatz frei, damit Änderungen weiterhin gespeichert werden können.",
+    "dismiss": "Schließen"
+  },
+  "rating": {
+    "title": "Ist NoteBerg hilfreich für dich?",
+    "message": "NoteBerg ist kostenlos und Open Source, ohne Werbung. Eine Bewertung bei Google Play hilft anderen, die App zu finden. Es wäre toll, wenn du dir einen Moment Zeit für eine Bewertung nimmst.",
+    "rateNow": "Jetzt bewerten",
+    "later": "Später erinnern",
+    "never": "Nicht mehr fragen"
   }
 }

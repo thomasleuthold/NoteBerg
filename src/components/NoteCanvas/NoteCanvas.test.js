@@ -75,6 +75,9 @@ vi.mock("../../modules/storage.js", () => ({
 
 vi.mock("../../modules/pdfManager.js", () => ({
   importPdf: vi.fn(),
+  getPdfOutline: vi.fn(() => Promise.resolve([])),
+  loadPdfPage: vi.fn(),
+  renderThumbnail: vi.fn(() => null),
 }));
 
 vi.mock("../modals.js", () => ({
@@ -523,7 +526,86 @@ describe("NoteCanvas Class", () => {
       pickPdfSpy.mockResolvedValue(new File(["fake-pdf"], "test.pdf"));
     });
 
-    it("should insert a PDF and create an undo command", async () => {
+    it("closes its page dialog and page menu when the note closes (nothing waits on them)", async () => {
+      await noteCanvas.load("note-1");
+      const { chooseBlankFormat } = await import("./pdfPages/pageDialogs.js");
+      const { showPageMenu } = await import("./pdfPages/pageControls.js");
+      const chosen = chooseBlankFormat({});
+      showPageMenu(noteCanvas, null, 100, 100);
+      expect(document.getElementById("pdf-options-menu")).not.toBeNull();
+
+      const closing = noteCanvas.destroy();
+      noteCanvas = null; // closed here, not again after the test
+
+      await expect(chosen).resolves.toBeNull();
+      await closing;
+      expect(document.getElementById("pages-modal-overlay")).toBeNull();
+      expect(document.getElementById("pdf-options-menu")).toBeNull();
+    });
+
+    it("has the files its history referenced checked when the note closes", async () => {
+      await noteCanvas.load("note-1");
+      const { strokeManager } = noteCanvas;
+      noteCanvas.historyManager.seenFileIds = new Set(["pdf-1"]);
+      const closing = noteCanvas.destroy();
+      noteCanvas = null;
+      await closing;
+      expect(strokeManager.deleteUnusedFiles).toHaveBeenCalledWith(["pdf-1"]);
+    });
+
+    it("waits, when the note closes, for an import from any entry (not the toolbar's only)", async () => {
+      let finishImport;
+      importPdf.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishImport = () =>
+              resolve({ pages: [{ id: "page1", type: "pdf-page", width: 500, height: 700 }] });
+          }),
+      );
+      await noteCanvas.load("note-1");
+      // As the page menu and the Pages dialog add pages: not through insertPdf()
+      const adding = noteCanvas.addPdfPages(new File(["pdf"], "a.pdf"), null, "end");
+      await vi.waitFor(() => expect(finishImport).toBeTypeOf("function"));
+
+      let closed = false;
+      const closing = noteCanvas.destroy().then(() => {
+        closed = true;
+      });
+      noteCanvas = null;
+      await new Promise((r) => setTimeout(r, 20));
+      expect(closed).toBe(false);
+
+      finishImport();
+      await adding;
+      await closing;
+      expect(closed).toBe(true);
+    });
+
+    it("closes an open page dialog when a take-in changes the page list (§4.3)", async () => {
+      await noteCanvas.load("note-1");
+      const { chooseBlankFormat } = await import("./pdfPages/pageDialogs.js");
+      const chosen = chooseBlankFormat({});
+      // Someone else added a page meanwhile
+      const stored = structuredClone(noteCanvas.noteData);
+      stored.media = [
+        ...(stored.media ?? []),
+        {
+          id: "elsewhere",
+          type: "pdf-page",
+          fileId: "f",
+          pageIndex: 1,
+          x: 0,
+          y: 0,
+          width: 600,
+          height: 800,
+          v: "0zzzzzzzz-000-other",
+        },
+      ];
+      noteCanvas._takeInNote(stored);
+      await expect(chosen).resolves.toBeNull();
+    });
+
+    it("should insert a PDF as one page operation, undoable (pdf_pages_design.md D3)", async () => {
       importPdf.mockResolvedValue({
         pages: [{ id: "page1", type: "pdf-page", width: 500, height: 700 }],
         fileId: "pdf-file-id",
@@ -535,7 +617,7 @@ describe("NoteCanvas Class", () => {
 
       expect(noteCanvas.noteData.media).toHaveLength(1);
       expect(historyPushSpy).toHaveBeenCalledWith(
-        expect.any((await import("./commands/index.js")).InsertMediaCommand),
+        expect.any((await import("./pdfPages/pageLayout.js")).PageLayoutCommand),
       );
     });
 
@@ -600,19 +682,125 @@ describe("NoteCanvas Class", () => {
       }
     });
 
-    it("should delete a PDF and create an undo command", async () => {
+    // A page as importPdf and insertPdf leave it
+    const storedPage = (extra = {}) => ({
+      id: "page1",
+      type: "pdf-page",
+      fileId: "pdf-file-id",
+      pageIndex: 1,
+      pageSize: [595, 842],
+      x: 0,
+      y: 0,
+      width: 1200,
+      height: 1698,
+      ...extra,
+    });
+
+    it("deletes an empty PDF without asking, as one undoable page operation (D4, 4.4)", async () => {
       mockNoteData.pdfSource = "pdf-file-id";
-      mockNoteData.media.push({ id: "page1", type: "pdf-page" });
-      showConfirmDialog.mockResolvedValue(true);
+      mockNoteData.media.push(storedPage());
       await noteCanvas.load("note-1");
       const historyPushSpy = vi.spyOn(noteCanvas.historyManager, "push");
 
       await noteCanvas.deletePdf();
 
+      expect(showConfirmDialog).not.toHaveBeenCalled();
       expect(noteCanvas.noteData.media).toHaveLength(0);
+      expect(noteCanvas.noteData.pdfSource).toBeNull();
       expect(historyPushSpy).toHaveBeenCalledWith(
-        expect.any((await import("./commands/index.js")).DeleteMediaCommand),
+        expect.any((await import("./pdfPages/pageLayout.js")).PageLayoutCommand),
       );
+    });
+
+    it("keeps ink: Delete PDF blanks a page with ink on it instead of removing it (D4)", async () => {
+      mockNoteData.pdfSource = "pdf-file-id";
+      mockNoteData.media.push(storedPage());
+      mockNoteData.strokes.push({
+        id: "ink",
+        x: [10, 20],
+        y: [100, 120],
+        pressure: [1, 1],
+        width: 2,
+      });
+      await noteCanvas.load("note-1");
+
+      await noteCanvas.deletePdf();
+
+      const pages = noteCanvas.mediaManager.getItems().filter((m) => m.type === "pdf-page");
+      expect(pages).toEqual([
+        expect.objectContaining({ id: "page1", blank: true, fileId: null, pageSize: [595, 842] }),
+      ]);
+      expect(noteCanvas.noteData.strokes.find((st) => st.id === "ink").y).toEqual([100, 120]);
+    });
+
+    it("keeps the PDF's file on delete, so undo brings its pages back (pdf_pages_design.md D12)", async () => {
+      const storage = await import("../../modules/storage.js");
+      mockNoteData.pdfSource = "pdf-file-id";
+      mockNoteData.media.push(storedPage());
+      await noteCanvas.load("note-1");
+      storage.deleteFile.mockClear();
+
+      await noteCanvas.deletePdf();
+
+      expect(storage.deleteFile).not.toHaveBeenCalled();
+      const [command] = noteCanvas.historyManager.push.mock.calls.at(-1);
+      expect(command.referencedFileIds()).toContain("pdf-file-id");
+
+      command.undo(noteCanvas);
+
+      expect(noteCanvas.noteData.pdfSource).toBe("pdf-file-id");
+      expect(noteCanvas.mediaManager.getItems()).toEqual([
+        expect.objectContaining({ id: "page1", fileId: "pdf-file-id" }),
+      ]);
+    });
+  });
+
+  describe("PDF outline (pdf_pages_design.md §3)", () => {
+    // As pdfManager.importPdf makes them: pageIndex 1-based
+    const page = (id, fileId, pageIndex, y) => ({
+      id,
+      type: "pdf-page",
+      fileId,
+      pageIndex,
+      y,
+      width: 600,
+      height: 800,
+    });
+
+    async function outlineFor(noteData, items) {
+      const { getPdfOutline } = await import("../../modules/pdfManager.js");
+      // Chapter 2 starts on page 2 of the note's first PDF
+      getPdfOutline.mockResolvedValue([{ title: "Chapter 2", pageIndex: 2, destY: null }]);
+      const canvas = Object.create(NoteCanvas.prototype);
+      canvas.noteData = noteData;
+      canvas.mediaManager = { getItems: () => items };
+      await canvas._loadPdfOutline();
+      return { canvas, getPdfOutline };
+    }
+
+    it("maps chapters onto the pages of the first PDF, not onto another file's page of that number", async () => {
+      const { canvas, getPdfOutline } = await outlineFor({ pdfSource: "a" }, [
+        page("a1", "a", 1, 0),
+        page("b2", "b", 2, 800), // page 2 of another file
+        page("a2", "a", 2, 1600),
+      ]);
+      expect(getPdfOutline).toHaveBeenCalledWith("a");
+      expect(canvas._pdfOutline).toEqual([{ y: 1600, label: "Chapter 2" }]);
+    });
+
+    it("drops a chapter whose page the note does not show", async () => {
+      const { canvas } = await outlineFor({ pdfSource: "a" }, [page("a1", "a", 1, 0)]);
+      expect(canvas._pdfOutline).toEqual([]);
+    });
+
+    it("follows the pages when they moved (run again after a take-in)", async () => {
+      const items = [page("a1", "a", 1, 0), page("a2", "a", 2, 800)];
+      const { canvas } = await outlineFor({ pdfSource: "a" }, items);
+      expect(canvas._pdfOutline).toEqual([{ y: 800, label: "Chapter 2" }]);
+
+      items[1] = { ...items[1], y: 1100 }; // a page inserted above it elsewhere
+      await canvas._loadPdfOutline();
+      expect(canvas._pdfOutline).toEqual([{ y: 1100, label: "Chapter 2" }]);
     });
   });
 
@@ -1006,6 +1194,18 @@ describe("NoteCanvas Class", () => {
 
       it("removes the PDF button that was already showing", () => {
         noteCanvas.noteData.pdfSource = "pdf-1";
+        noteCanvas.mediaManager.setItems([
+          {
+            id: "p1",
+            type: "pdf-page",
+            fileId: "pdf-1",
+            pageIndex: 1,
+            x: 0,
+            y: 0,
+            width: 1200,
+            height: 1700,
+          },
+        ]);
         noteCanvas._renderPdfControls();
         expect(container.querySelector(".note-canvas__pdf-controls")).not.toBeNull();
         endShare();
@@ -1587,7 +1787,35 @@ describe("NoteCanvas Class", () => {
       );
     });
 
-    // Text mode's paste and drop (text boxes DESIGN §12): the image is a page
+    it("stores camera captures directly without calling processImageFile", async () => {
+      await noteCanvas.load("note-1");
+      const { captureFromCamera, processImageFile } = await import("../../utils/imageUtils.js");
+      const { saveFile } = await import("../../modules/storage.js");
+
+      processImageFile.mockClear();
+      saveFile.mockClear();
+
+      const cameraFile = new File(["cam-jpeg"], "document-123.jpg", { type: "image/jpeg" });
+      captureFromCamera.mockResolvedValue(cameraFile);
+
+      vi.stubGlobal(
+        "createImageBitmap",
+        vi.fn().mockResolvedValue({ width: 1600, height: 1200, close: vi.fn() }),
+      );
+
+      try {
+        await noteCanvas.insertImage("camera");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+
+      expect(processImageFile).not.toHaveBeenCalled();
+      expect(saveFile).toHaveBeenCalledWith(cameraFile);
+      const images = noteCanvas.mediaManager.getItems().filter((m) => m.type === "image");
+      expect(images.at(-1)).toMatchObject({ width: 800, height: 600 });
+    });
+
+    // Text mode's paste and drop (text_boxes_design.md §10): the image is a page
     // image at the caret, selected, one undo step; the text is not touched
     it("places a pasted image at a point, on the page, selected, as one undo step", async () => {
       await noteCanvas.load("note-1");
@@ -1738,6 +1966,91 @@ describe("NoteCanvas Class", () => {
         await insertion;
         expect(noteCanvas.mediaManager.getItems().some((i) => i.fileId)).toBe(true);
       });
+    });
+  });
+
+  describe("fitSelectedMediaToPage", () => {
+    it("fits an image (preserving rotation) to the virtual page it is mainly on and supports undo/redo", async () => {
+      await noteCanvas.load("note-1");
+      const { pageHeight } = await import("../../modules/pageGeometry.js");
+      const { TransformMediaCommand } = await import("./commands/index.js");
+      const pageH = pageHeight(noteCanvas.maxContentWidth);
+
+      const original = {
+        id: "img-1",
+        type: "image",
+        x: 100,
+        y: pageH + 200,
+        width: 600,
+        height: 300,
+        rotation: 90,
+        fileId: "f1",
+      };
+      noteCanvas.noteData.media = [{ ...original }];
+      noteCanvas.mediaManager.setItems(noteCanvas.noteData.media);
+      noteCanvas.historyManager.push.mockClear();
+
+      noteCanvas.fitSelectedMediaToPage("img-1");
+
+      expect(noteCanvas.historyManager.push).toHaveBeenCalledTimes(1);
+      const cmd = noteCanvas.historyManager.push.mock.calls[0][0];
+      expect(cmd).toBeInstanceOf(TransformMediaCommand);
+
+      const updated = noteCanvas.mediaManager.getItems().find((i) => i.id === "img-1");
+      expect(updated.rotation).toBe(90);
+      // Rotated 90°: visual bbox is 300x600 (taller than A4) -> height of rotated bbox = pageH
+      expect(updated.width).toBeCloseTo(pageH, 4);
+      expect(updated.height).toBeCloseTo(pageH / 2, 4);
+      // Visual left = 0, visual top = pageH
+      expect(updated.x + updated.width / 2 - updated.height / 2).toBeCloseTo(0, 4);
+      expect(updated.y + updated.height / 2 - updated.width / 2).toBeCloseTo(pageH, 4);
+      expect(noteCanvas.contentHeight).toBeGreaterThanOrEqual(pageH * 2);
+
+      // Repeating on an already-fitted image is a no-op
+      noteCanvas.historyManager.push.mockClear();
+      noteCanvas.fitSelectedMediaToPage("img-1");
+      expect(noteCanvas.historyManager.push).not.toHaveBeenCalled();
+
+      // Undo restores original state; redo reapplies fitted state
+      cmd.undo(noteCanvas);
+      expect(noteCanvas.mediaManager.getItems().find((i) => i.id === "img-1")).toMatchObject(
+        original,
+      );
+
+      cmd.redo(noteCanvas);
+      expect(noteCanvas.mediaManager.getItems().find((i) => i.id === "img-1").width).toBeCloseTo(
+        pageH,
+        4,
+      );
+    });
+
+    it("fits to the note's own page under the image", async () => {
+      await noteCanvas.load("note-1");
+      noteCanvas.mediaManager.setItems([
+        { id: "p2", type: "pdf-page", x: 0, y: 900, width: 1200, height: 700, fileId: "p" },
+        { id: "p1", type: "pdf-page", x: 0, y: 0, width: 1200, height: 900, fileId: "p" },
+        { id: "img-1", type: "image", x: 50, y: 1000, width: 200, height: 400, fileId: "f" },
+      ]);
+      noteCanvas.fitSelectedMediaToPage("img-1");
+      const image = noteCanvas.mediaManager.getItems().find((i) => i.id === "img-1");
+      expect(image).toMatchObject({ x: 0, y: 900, width: 350, height: 700 });
+    });
+
+    it("ignores pdf-page items and readOnly notes", async () => {
+      await noteCanvas.load("note-1");
+      noteCanvas.noteData.media = [
+        { id: "pdf-1", type: "pdf-page", x: 10, y: 10, width: 500, height: 700, fileId: "p1" },
+        { id: "img-2", type: "image", x: 50, y: 50, width: 300, height: 200, fileId: "f2" },
+      ];
+      noteCanvas.mediaManager.setItems(noteCanvas.noteData.media);
+      noteCanvas.historyManager.push.mockClear();
+
+      noteCanvas.fitSelectedMediaToPage("pdf-1");
+      expect(noteCanvas.historyManager.push).not.toHaveBeenCalled();
+
+      noteCanvas.readOnly = true;
+      noteCanvas.fitSelectedMediaToPage("img-2");
+      expect(noteCanvas.historyManager.push).not.toHaveBeenCalled();
     });
   });
 
@@ -2738,5 +3051,114 @@ describe("task methods", () => {
       await host._openTaskPropertiesDialog("nope");
       expect(showTaskPropertiesDialog).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("undo and redo with typing still pending (pdf_pages_design.md §4.1)", () => {
+  /** An editor whose last step is a page operation, with typing not yet a step. */
+  async function editorWithPageStep() {
+    const { PageLayoutCommand } = await import("./pdfPages/pageLayout.js");
+    const page = new PageLayoutCommand([], [], []);
+    const history = {
+      undoStack: [page],
+      redoStack: [],
+      undo: vi.fn(() => true),
+      redo: vi.fn(() => true),
+      push: vi.fn((cmd) => {
+        history.undoStack.push(cmd);
+        history.redoStack = [];
+      }),
+    };
+    const typing = { typing: true };
+    const ctx = {
+      historyManager: history,
+      // Closed: a page operation would be refused (runPageOperation returns undefined)
+      noteData: null,
+      textEditorLayer: {
+        pending: true,
+        flushHistory: vi.fn(() => {
+          if (!ctx.textEditorLayer.pending) return;
+          ctx.textEditorLayer.pending = false;
+          history.push(typing);
+        }),
+        commitEditing: vi.fn(),
+      },
+    };
+    return { ctx, history, page, typing };
+  }
+
+  it("undoes the typing, the latest step, not the page operation below it", async () => {
+    const { ctx, history, typing } = await editorWithPageStep();
+    const done = await NoteCanvas.prototype._historyStep.call(ctx, "undo");
+    expect(history.undoStack.at(-1)).toBe(typing);
+    // Undone as a plain step, not through the page-operation rules
+    expect(history.undo).toHaveBeenCalledTimes(1);
+    expect(done).toBe(true);
+  });
+
+  it("goes through the page-operation rules when no typing is pending", async () => {
+    const { ctx, history } = await editorWithPageStep();
+    ctx.textEditorLayer.pending = false;
+    const done = await NoteCanvas.prototype._historyStep.call(ctx, "undo");
+    expect(ctx.textEditorLayer.commitEditing).toHaveBeenCalled();
+    // The closed editor refuses it: the step was not run
+    expect(history.undo).not.toHaveBeenCalled();
+    expect(done).toBe(false);
+  });
+});
+
+describe("what the renderer keeps on a media item is not stored", () => {
+  it("leaves out a page's bitmap, error and retry count when it saves media", async () => {
+    const page = { id: "p1", type: "pdf-page", fileId: "f", pageIndex: 1, x: 0, y: 0 };
+    const live = [
+      {
+        ...page,
+        renderable: {},
+        renderableScale: 1,
+        loading: false,
+        error: true,
+        renderAttempts: 3,
+      },
+    ];
+    const saveMedia = vi.fn();
+    const ctx = {
+      strokeManager: { saveMedia },
+      mediaManager: { getItems: () => live, setItems: vi.fn() },
+    };
+    const noteData = { media: live, deletedMedia: [], pdfSource: "f" };
+    await NoteCanvas.prototype._runMediaSave.call(ctx, null, {
+      noteId: "n1",
+      noteData,
+      mediaManager: ctx.mediaManager,
+    });
+    // A stored retry count would leave the page, opened again, without retries
+    expect(saveMedia.mock.calls[0][0].media).toEqual([page]);
+    expect(noteData.media).toEqual([page]);
+  });
+
+  it("does not let the renderer's later bitmap reach what is being saved", async () => {
+    // The live list becomes the stripped copies, and the renderer writes a canvas
+    // onto them while the upload pass awaits: that must not be in the save
+    const page = { id: "p1", type: "pdf-page", fileId: "f", pageIndex: 1, x: 0, y: 0 };
+    let live = [{ ...page, renderable: {} }];
+    const ctx = {
+      strokeManager: { saveMedia: vi.fn() },
+      mediaManager: {
+        getItems: () => live,
+        setItems: vi.fn((items) => {
+          live = items;
+        }),
+      },
+    };
+    const noteData = { media: live, deletedMedia: [], pdfSource: "f" };
+    await NoteCanvas.prototype._runMediaSave.call(ctx, null, {
+      noteId: "n1",
+      noteData,
+      mediaManager: ctx.mediaManager,
+    });
+    live[0].renderable = document.createElement("canvas");
+    expect(noteData.media[0]).not.toHaveProperty("renderable");
+    expect(ctx.strokeManager.saveMedia.mock.calls[0][0].media[0]).not.toHaveProperty("renderable");
+    expect(() => structuredClone(noteData.media)).not.toThrow();
   });
 });

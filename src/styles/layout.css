@@ -891,6 +891,9 @@
 
 .modal-overlay.modal-closing {
   animation: fadeOut 0.2s ease-in-out;
+  /* Gone as far as input goes: a pen stroke or tap right after confirming must
+     reach the page, not the dialog fading out above it */
+  pointer-events: none;
 }
 
 @keyframes fadeIn {
@@ -1013,6 +1016,18 @@
   outline: none;
   border-color: var(--border-focus);
   box-shadow: 0 0 0 3px var(--color-primary-light);
+}
+
+/* Several inputs side by side (e.g. page size and orientation) */
+.form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.form-row > .form-input {
+  flex: 1 1 140px;
+  width: auto;
 }
 
 .form-hint {
@@ -3016,4 +3031,33 @@ textarea.setting-control {
 :is(body, #app) .task-prop-chip:hover {
   background-color: var(--bg-hover);
   color: var(--text-primary);
+}
+
+/* The settings of one sync provider inside the shared sync section: the
+   picker above decides which block is shown. */
+.sync-provider-settings[hidden] {
+  display: none;
+}
+
+.settings-subheading {
+  margin: var(--spacing-lg, 1.5rem) 0 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* One of the choices on a radio list in the settings (encrypt or not): the radio
+   sits beside its label, which keeps the usual name + description look. */
+.setting-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
+  width: 100%;
+  padding: var(--spacing-sm) 0;
+  cursor: pointer;
+}
+
+.setting-choice input[type="radio"] {
+  margin-top: 0.25rem;
+  flex: none;
 }

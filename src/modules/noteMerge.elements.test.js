@@ -9,7 +9,9 @@
 
 import { describe, expect, it } from "vitest";
 import { canonical, mergeState, World } from "./__fixtures__/mergeReplicas.js";
-import { attemptMerge, mergeNoteParts } from "./noteMerge.js";
+import { mergeNoteParts as releasedMerge } from "./__fixtures__/released/noteMerge.js";
+import { createClock } from "./hlc.js";
+import { attemptMerge, mergeNoteParts, normalize } from "./noteMerge.js";
 
 function twoWriters() {
   const world = new World();
@@ -79,6 +81,34 @@ describe("strokes and media by version", () => {
     const order = a.note.media.map((x) => x.id);
     expect(order.indexOf(m1)).toBeGreaterThan(order.indexOf(m2));
     expect(b.note.media.map((x) => x.id)).toEqual(order);
+  });
+
+  it("keeps PDF pages below every other medium, whatever the keys and sides", () => {
+    // Pages are the background and take no `z` (pdf_pages_design.md §9)
+    const a = {
+      media: [
+        { id: "img", type: "image", y: 10, z: 0 },
+        { id: "p2", type: "pdf-page", y: 300 },
+      ],
+    };
+    const b = { media: [{ id: "p1", type: "pdf-page", y: 0, z: 5 }] };
+    for (const [x, y] of [
+      [a, b],
+      [b, a],
+    ]) {
+      expect(mergeNoteParts(x, y).parts.media.map((m) => m.id)).toEqual(["p1", "p2", "img"]);
+    }
+  });
+
+  it("stores pages in document order, whatever their ids", () => {
+    const a = { media: [{ id: "zz", type: "pdf-page", y: 0 }] };
+    const b = { media: [{ id: "aa", type: "pdf-page", y: 300 }] };
+    for (const [x, y] of [
+      [a, b],
+      [b, a],
+    ]) {
+      expect(mergeNoteParts(x, y).parts.media.map((m) => m.id)).toEqual(["zz", "aa"]);
+    }
   });
 });
 
@@ -269,6 +299,83 @@ describe("insert space", () => {
   });
 });
 
+describe("undo records (pdf_pages_design.md §9 R3)", () => {
+  // Device a removes an empty page (200..500 high, its end the line), then
+  // undoes it: the page comes back, its line is the page's start
+  const clock = createClock({ device: "aaaa", wall: () => 1_700_000_000_000 });
+  const removal = { v: clock.now(), y: 500, delta: -300 };
+  const undo = { v: clock.now(), y: 200, delta: 300, undoes: removal.v };
+  const shifts = [removal, undo];
+  const stroke = (id, y, extra = {}) => ({ id, x: [0, 1], y: [y, y + 5], v: "e", ...extra });
+  const placed = (s) => normalize("strokes", [s], shifts)[0].y[0];
+
+  it("leaves ink another device drew on the removed page where it was", () => {
+    // The page was empty on a, so b's ink is not below the removal's line:
+    // the removal does not move it, so its undo must not either
+    expect(placed(stroke("s", 300))).toBe(300);
+  });
+
+  it("brings ink below the removed page back to where it was", () => {
+    expect(placed(stroke("s", 700))).toBe(700);
+  });
+
+  it("replays the undo by its line on ink drawn after the removal was seen", () => {
+    // Drawn at 400 with the page gone: what was 700 is at 400; the page's
+    // return moves it down again
+    const seen = { aaaa: removal.v };
+    expect(placed(stroke("s", 400, { seen }))).toBe(700);
+  });
+
+  it("gives the same place when merged again", () => {
+    const once = normalize("strokes", [stroke("s", 300), stroke("t", 700)], shifts);
+    expect(normalize("strokes", once, shifts)).toEqual(once);
+  });
+
+  it("would move the ink a page down without the rule (what `undoes` prevents)", () => {
+    const plain = [removal, { ...undo, undoes: undefined }];
+    expect(normalize("strokes", [stroke("s", 300)], plain)[0].y[0]).toBe(600);
+  });
+});
+
+describe("page operations' shifts (pdf_pages_design.md §9, R10)", () => {
+  const stamp = (t, device) => `${String(t).padStart(9, "0")}-000-${device}`;
+  const page = (id, y, v) => ({ id, type: "pdf-page", y, height: 200, v });
+
+  it("move the pages below them; an insert space's never does", () => {
+    const remove = { v: stamp(5, "bbbb"), y: 200, delta: -200, seen: "", pages: true };
+    const space = { v: stamp(6, "bbbb"), y: 0, delta: 50, seen: "" };
+    const items = [page("p2", 200, stamp(1, "aaaa")), page("p3", 400, stamp(1, "aaaa"))];
+    const [p2, p3] = normalize("media", items, [remove, space]);
+    // p2 starts on the removal's line: it moves up with what is below it
+    expect([p2.y, p3.y]).toEqual([0, 200]);
+  });
+
+  it("place what they decide so a released client leaves it alone", () => {
+    // a removed p1 (0..200); b, not knowing, removed p2 (200..400)
+    const aRemoves = { v: stamp(5, "aaaa"), y: 200, delta: -200, seen: "", pages: true };
+    const bRemoves = { v: stamp(6, "bbbb"), y: 400, delta: -200, seen: "", pages: true };
+    // A stroke on p3 that a moved up, having seen its own removal
+    const stroke = {
+      id: "s",
+      x: [0],
+      y: [250],
+      v: stamp(5, "aaaa"),
+      seen: { aaaa: aRemoves.v },
+    };
+    const a = { strokes: [stroke], media: [], shifts: [aRemoves] };
+    const b = { strokes: [], media: [], shifts: [bRemoves] };
+    const merged = mergeNoteParts(a, b).parts;
+    // b's range is (0, 200] for it: p3 goes to the top, the stroke with it
+    expect(merged.strokes[0].y).toEqual([50]);
+    expect(merged.strokes[0].v.endsWith("+=")).toBe(true);
+    // The released merge does not replay the raw shift on it again (it would
+    // write the stroke back elsewhere, and the two merges would undo each other)
+    const again = releasedMerge(merged, b).parts;
+    expect(again.strokes[0].y).toEqual([50]);
+    expect(mergeNoteParts(again, merged).parts.strokes[0]).toEqual(merged.strokes[0]);
+  });
+});
+
 describe("what insert spaces cost (DESIGN §10.7 D, growth)", () => {
   it("adds one shift per insert space, and one stamp per shift to what it moves unseen", () => {
     const { a, b } = twoWriters();
@@ -283,10 +390,14 @@ describe("what insert spaces cost (DESIGN §10.7 D, growth)", () => {
     const stroke = b.note.strokes.find((x) => x.id === s);
     expect(b.note.shifts).toHaveLength(SHIFTS);
     expect(top(b.note, s)).toBe(5_000 + SHIFTS);
-    // `<edit stamp>+<shift stamp>` once per shift it was moved by: linear growth
-    const [edit, ...applied] = stroke.v.split("+");
+    // `<edit stamp>+<shift stamp>` once per shift it was moved by, and one
+    // `+=` (placed by a merge that moves shifts through each other, so older
+    // clients leave it alone): linear growth
+    const [edit, ...parts] = stroke.v.split("+");
+    const applied = parts.filter((part) => part !== "=");
     expect(applied).toHaveLength(SHIFTS);
-    expect(stroke.v.length).toBe(edit.length + applied.reduce((n, x) => n + x.length + 1, 0));
+    expect(parts.length - applied.length).toBe(1);
+    expect(stroke.v.length).toBe(edit.length + parts.reduce((n, x) => n + x.length + 1, 0));
     expect(JSON.stringify(b.note.shifts).length / SHIFTS).toBeLessThan(80);
 
     // Edited again, the stroke carries a plain stamp: the growth ends there
@@ -307,6 +418,19 @@ describe("fields and derived data", () => {
     expect(a.note.title).toBe("From A");
     expect(a.note.background).toBe("lines");
     expect(canonical(b.note)).toEqual(canonical(a.note));
+  });
+
+  it("takes the page format from the side that set it last, apart from the title (pdf_pages_design.md §8)", () => {
+    const { a, b } = twoWriters();
+    a.setField("pageFormat", { size: "letter", orientation: "portrait" });
+    b.setField("title", "From B");
+    a.sync();
+    b.sync();
+    a.sync();
+    for (const note of [a.note, b.note]) {
+      expect(note.pageFormat).toEqual({ size: "letter", orientation: "portrait" });
+      expect(note.title).toBe("From B");
+    }
   });
 
   it("keeps recognition while the ink is one side's, and drops it for merged ink", () => {

@@ -60,6 +60,11 @@ vi.mock("./storage.js", async (importOriginal) => {
     ...actual,
     saveFile: vi.fn(() => Promise.resolve("file-id")),
     getFile: vi.fn(() => Promise.resolve(new Blob(["test"], { type: "text/plain" }))),
+    // The type and size of what getFile gives, as storage.js reads them without the content
+    getFileInfo: vi.fn(async (id) => {
+      const blob = await (await import("./storage.js")).getFile(id);
+      return blob ? { type: blob.type, size: blob.size } : null;
+    }),
     checkFileExists: vi.fn(() => Promise.resolve(false)),
     deleteFile: vi.fn(() => Promise.resolve()),
     permanentlyDeleteNote: vi.fn(),

@@ -86,4 +86,28 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
 }
 
+// JVM unit tests (src/test, e.g. AudioDspTest): `just test-android`, part of `just fct`,
+// which reads the count from the summary line printed here.
+tasks.withType<Test>().configureEach {
+    addTestListener(object : TestListener {
+        override fun beforeSuite(suite: TestDescriptor) {}
+        override fun beforeTest(testDescriptor: TestDescriptor) {}
+        override fun afterTest(testDescriptor: TestDescriptor, result: TestResult) {
+            // Printed here: `-q` hides Gradle's own test logging
+            if (result.resultType == TestResult.ResultType.FAILURE) {
+                println("FAILED ${testDescriptor.className}.${testDescriptor.name}")
+                result.exception?.let { println("    $it") }
+            }
+        }
+        override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+            if (suite.parent == null) {
+                println(
+                    "Kotlin unit tests: ${result.successfulTestCount} passed, " +
+                        "${result.failedTestCount} failed, ${result.skippedTestCount} skipped",
+                )
+            }
+        }
+    })
+}
+
 apply(from = "tauri.build.gradle.kts")

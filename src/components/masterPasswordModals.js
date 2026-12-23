@@ -15,6 +15,7 @@ import {
   unlockApp,
   unlockWithBiometric,
 } from "../modules/masterPassword.js";
+import { focusSoon } from "../utils/focusSoon.js";
 
 /**
  * Show master password setup modal (first time)
@@ -245,8 +246,9 @@ export async function showMasterPasswordSetup({ isMigration = false, onSuccess, 
   passwordInput.addEventListener("keydown", handleEnter);
   confirmInput.addEventListener("keydown", handleEnter);
 
-  // Focus first input
-  setTimeout(() => passwordInput.focus(), 100);
+  // Focus first input, unless the user is already in one of the dialog's fields:
+  // taking focus back would send what they type to the wrong field
+  focusSoon(passwordInput);
 }
 
 /**
@@ -427,8 +429,8 @@ export async function showAppUnlock({ onSuccess } = {}) {
     }
   });
 
-  // Focus password input
-  setTimeout(() => passwordInput.focus(), 100);
+  // Focus password input, unless the user is already in the dialog
+  focusSoon(passwordInput);
 }
 
 /**

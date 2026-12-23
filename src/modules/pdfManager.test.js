@@ -200,40 +200,149 @@ describe("getPdfOutline", () => {
   });
 });
 
-describe("extractPdfText", () => {
+describe("document cache bound", () => {
   beforeEach(() => {
     getFile.mockResolvedValue({ arrayBuffer: vi.fn().mockResolvedValue(new ArrayBuffer(8)) });
   });
 
-  it("joins non-empty page text with newlines", async () => {
-    const page1 = makePage(100, 100, {
-      getTextContent: vi.fn().mockResolvedValue({ items: [{ str: "Hello" }, { str: "World" }] }),
+  /** A fresh document per getDocument call, so each file's proxy can be told apart. */
+  function serveFreshDocuments() {
+    const docs = [];
+    getDocument.mockImplementation(() => {
+      const doc = { ...makePdfDocument(), destroy: vi.fn().mockResolvedValue(undefined) };
+      docs.push(doc);
+      return { promise: Promise.resolve(doc) };
     });
-    const page2 = makePage(100, 100, {
-      getTextContent: vi.fn().mockResolvedValue({ items: [{ str: "Second" }, { str: "page" }] }),
-    });
-    const pdfDoc = makePdfDocument({ numPages: 2, pages: [page1, page2] });
-    getDocument.mockReturnValue({ promise: Promise.resolve(pdfDoc) });
+    return docs;
+  }
 
-    const text = await pdfManager.extractPdfText("file-1");
-    expect(text).toBe("Hello World\nSecond page");
+  it("keeps at most MAX_CACHED_DOCUMENTS, evicting the least recently used", async () => {
+    serveFreshDocuments();
+    const max = pdfManager.MAX_CACHED_DOCUMENTS;
+    for (let i = 0; i <= max; i++) await pdfManager.loadPdfPage(`f${i}`, 1);
+    expect(pdfManager._cachedDocumentIds()).toEqual(
+      Array.from({ length: max }, (_, i) => `f${i + 1}`),
+    );
   });
 
-  it("skips pages whose extracted text is only whitespace", async () => {
-    const blankPage = makePage(100, 100, {
-      getTextContent: vi.fn().mockResolvedValue({ items: [{ str: "   " }] }),
-    });
-    const realPage = makePage(100, 100, {
-      getTextContent: vi.fn().mockResolvedValue({ items: [{ str: "Content" }] }),
-    });
-    const pdfDoc = makePdfDocument({ numPages: 2, pages: [blankPage, realPage] });
-    getDocument.mockReturnValue({ promise: Promise.resolve(pdfDoc) });
-
-    expect(await pdfManager.extractPdfText("file-1")).toBe("Content");
+  it("treats a use as recent, so the document on screen is not the one evicted", async () => {
+    serveFreshDocuments();
+    const max = pdfManager.MAX_CACHED_DOCUMENTS;
+    for (let i = 0; i < max; i++) await pdfManager.loadPdfPage(`f${i}`, 1);
+    await pdfManager.loadPdfPage("f0", 2); // the open note keeps rendering f0
+    await pdfManager.loadPdfPage("new", 1);
+    expect(pdfManager._cachedDocumentIds()).toContain("f0");
+    expect(pdfManager._cachedDocumentIds()).not.toContain("f1");
   });
 
-  it("returns an empty string instead of throwing when extraction fails", async () => {
-    getDocument.mockReturnValue({ promise: Promise.reject(new Error("corrupt pdf")) });
-    expect(await pdfManager.extractPdfText("file-1")).toBe("");
+  it("destroys an evicted document only after the grace period", async () => {
+    vi.useFakeTimers();
+    try {
+      const docs = serveFreshDocuments();
+      const max = pdfManager.MAX_CACHED_DOCUMENTS;
+      for (let i = 0; i <= max; i++) await pdfManager.loadPdfPage(`f${i}`, 1);
+      expect(docs[0].destroy).not.toHaveBeenCalled(); // a render may still use its page
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(docs[0].destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes an evicted document back when it is requested within the grace period", async () => {
+    vi.useFakeTimers();
+    try {
+      const docs = serveFreshDocuments();
+      const max = pdfManager.MAX_CACHED_DOCUMENTS;
+      for (let i = 0; i <= max; i++) await pdfManager.loadPdfPage(`f${i}`, 1);
+      await pdfManager.loadPdfPage("f0", 1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(docs[0].destroy).not.toHaveBeenCalled();
+      expect(getDocument).toHaveBeenCalledTimes(max + 1); // f0 not parsed again
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("withPdfDocument uses a private document: not cached, destroyed afterwards", async () => {
+    const docs = serveFreshDocuments();
+    const seen = await pdfManager.withPdfDocument("searched", async (doc, shared) => {
+      expect(shared).toBe(false);
+      expect(doc.destroy).not.toHaveBeenCalled();
+      return doc;
+    });
+    expect(seen).toBe(docs[0]);
+    expect(pdfManager._cachedDocumentIds()).not.toContain("searched");
+    expect(docs[0].destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("withPdfDocument destroys a private document when its user fails", async () => {
+    const docs = serveFreshDocuments();
+    const failing = pdfManager.withPdfDocument("searched", async () => {
+      throw new Error("stopped");
+    });
+    await expect(failing).rejects.toThrow("stopped");
+    expect(docs[0].destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("withPdfDocument uses the cached document when one is open, leaving it open", async () => {
+    const docs = serveFreshDocuments();
+    await pdfManager.loadPdfPage("open", 1);
+    await pdfManager.withPdfDocument("open", async (_doc, shared) => expect(shared).toBe(true));
+    expect(getDocument).toHaveBeenCalledTimes(1);
+    expect(docs[0].destroy).not.toHaveBeenCalled();
+    expect(pdfManager._cachedDocumentIds()).toEqual(["open"]);
+  });
+
+  it("withPdfDocument keeps a cached document alive while it reads, even once evicted", async () => {
+    vi.useFakeTimers();
+    try {
+      const docs = serveFreshDocuments();
+      const max = pdfManager.MAX_CACHED_DOCUMENTS;
+      await pdfManager.loadPdfPage("long", 1);
+      let finish;
+      const reading = pdfManager.withPdfDocument("long", async (doc, shared) => {
+        expect(shared).toBe(true);
+        await new Promise((resolve) => {
+          finish = resolve;
+        });
+        return doc.getPage(2); // still usable at the end
+      });
+      // Other PDFs are opened meanwhile: "long" is evicted, and its grace period passes
+      for (let i = 0; i < max; i++) await pdfManager.loadPdfPage(`other${i}`, 1);
+      expect(pdfManager._cachedDocumentIds()).not.toContain("long");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(docs[0].destroy).not.toHaveBeenCalled();
+
+      finish();
+      await reading;
+      expect(docs[0].destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("withPdfDocument leaves a document cached again after eviction to the cache", async () => {
+    vi.useFakeTimers();
+    try {
+      const docs = serveFreshDocuments();
+      const max = pdfManager.MAX_CACHED_DOCUMENTS;
+      await pdfManager.loadPdfPage("back", 1);
+      let finish;
+      const reading = pdfManager.withPdfDocument("back", async () => {
+        await new Promise((resolve) => {
+          finish = resolve;
+        });
+      });
+      for (let i = 0; i < max; i++) await pdfManager.loadPdfPage(`more${i}`, 1);
+      await pdfManager.loadPdfPage("back", 1); // shown again within the grace period
+      await vi.advanceTimersByTimeAsync(60_000);
+      finish();
+      await reading;
+      expect(docs[0].destroy).not.toHaveBeenCalled();
+      expect(pdfManager._cachedDocumentIds()).toContain("back");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

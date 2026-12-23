@@ -13,7 +13,7 @@
 - Pen tool with customizable colors, marker/highlighter tool
 - Lasso selection — move, resize, rotate, copy selected strokes
 - Eraser tool, unlimited undo/redo
-- Mark handwritten notes as tasks
+- Mark handwritten notes as tasks, with a name, status, priority, and due date
 
 ### Text Editing
 - Rich text editor (WYSIWYG) with formatting, tables, colors, and font sizes
@@ -22,33 +22,33 @@
 - Task checkboxes inline with notes
 
 ### Media & Import/Export
-- PDF import — annotate PDFs with pen and text
-- Image insertion with cropping and perspective correction, with automatic page corner detection
+- PDF import — annotate PDFs with pen and text; delete pages, insert blank pages, and add selected pages from other PDFs
+- Image insertion with cropping, perspective correction (with automatic page corner detection), and Fit to Page
 - Document mode in the camera — outlines the page live, straightens it after the shot, and can flatten shadows for a scanned look
-- PDF export with automatic A4 pagination
+- PDF export with automatic A4 or Letter pagination (portrait or landscape), real PDF ink annotations on imported PDFs, task checkboxes, and selectable, searchable typed text
 
 ### Organization
 - Notebooks for hierarchical organization
 - Note overview with thumbnail previews
-- Full-text search across handwriting and typed text
-- Markers tab — browse task markers across all notes
+- Full-text search across titles, handwriting, typed text, and PDFs
+- Markers tab — browse task markers across all notes, filter by state, and sort by due date, priority, or status
 - Recycle bin with soft delete and permanent deletion
 
 ### Sync & Storage
-- Offline-first — all data stored locally in IndexedDB
-- Nextcloud sync via WebDAV with conflict resolution
+- Stored directly in your Nextcloud files via WebDAV — stays in sync with the NoteBerg desktop and Android apps, with automatic merging of edits made on multiple devices
 - Notebook sharing (preview, off by default): share a notebook with another Nextcloud user to read or edit; open notes pick up the other person's changes
 
 ### UI
-- Dark mode / light mode with system preference detection
+- Light and dark mode following your Nextcloud theme setting
 - Background patterns — ruled lines and grid
 - Internationalization — English, German, Spanish, French, Italian, Japanese, Korean, Portuguese, Chinese
 
 ### Handwriting Recognition
 - Optional AI recognition with a vision model you configure yourself — off by default, always started manually.
-- Nothing is sent anywhere unless you turn it on and supply your own provider details.
+- Nothing is sent anywhere unless you turn it on and supply your own provider details (or your administrator configures a central account).
 - When you start a recognition, your handwriting is rendered as an image and sent from your Nextcloud server to the endpoint you configured, and the transcribed text is returned.
-- The request is made by the server rather than the browser, so your API key stays on the server and is never exposed to the web page. It is stored encrypted.
+- The request is made by the server rather than the browser, so API keys stay on the server and are never exposed to the web page. Keys are stored encrypted.
+- Administrator controls: allowlist permitted AI endpoints, optionally manage a single central AI account for all users, set a monthly page allowance per user, and review monthly usage in Admin settings.
 
 ### AI Integration (optional)
 - A shared, off-by-default AI provider connection (endpoint, model, API key) configured once per account in the app's settings. There is no built-in or shared service, and no key ships with the app.
@@ -59,12 +59,13 @@
 - Note: uninstalling this app does not delete your note data from the server. Your notes remain in the /NoteBerg/ WebDAV folder and can be re-accessed by reinstalling the app. This is intentional — your data may also have been synced there by the NoteBerg desktop or mobile app.
 
 ### Also available on other platforms
-- Android: native app via Google Play open testing: https://play.google.com/store/apps/details?id=eu.noteberg.app
-- Windows: desktop installer from GitHub Releases: https://github.com/thomasleuthold/NoteBerg/releases (unsigned build; Windows may warn about an unknown publisher)]]></description>
+- Android: native app via Google Play: https://play.google.com/store/apps/details?id=eu.noteberg.app
+- Windows: desktop installer from GitHub Releases: https://github.com/thomasleuthold/NoteBerg/releases (unsigned build; Windows may warn about an unknown publisher)
+- Linux: .deb, .rpm and AppImage from GitHub Releases: https://github.com/thomasleuthold/NoteBerg/releases]]></description>
 	<screenshot>https://raw.githubusercontent.com/thomasleuthold/NoteBerg/main/documentation/screenshots/main1.png</screenshot>
 	<screenshot>https://raw.githubusercontent.com/thomasleuthold/NoteBerg/main/documentation/screenshots/main2.png</screenshot>
-	<version>0.5.44</version>
-	<release-date>2026-11-16</release-date>
+	<version>0.5.45-beta.1</version>
+	<release-date>2026-12-20</release-date>
 	<licence>MIT</licence>
 	<author mail="noteberg@posteo.org">Thomas Leuthold</author>
 	<namespace>NoteBerg</namespace>

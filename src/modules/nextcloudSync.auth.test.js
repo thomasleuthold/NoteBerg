@@ -8,13 +8,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MockWebDAVServer, wireMockServer } from "./__fixtures__/mockWebDAVServer.js";
 import {
   clearCredentials,
-  dropCredentialsCache,
   getStoredCredentials,
   isAuthenticated,
   migrateCredentials,
   startLoginFlow,
   testConnection,
 } from "./nextcloudSync.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
 
 // --- Mocks ---
 
@@ -65,6 +65,11 @@ vi.mock("./storage.js", async (importOriginal) => {
     ...actual,
     saveFile: vi.fn(() => Promise.resolve("file-id")),
     getFile: vi.fn(() => Promise.resolve(new Blob(["test"], { type: "text/plain" }))),
+    // The type and size of what getFile gives, as storage.js reads them without the content
+    getFileInfo: vi.fn(async (id) => {
+      const blob = await (await import("./storage.js")).getFile(id);
+      return blob ? { type: blob.type, size: blob.size } : null;
+    }),
     checkFileExists: vi.fn(() => Promise.resolve(false)),
     deleteFile: vi.fn(() => Promise.resolve()),
     permanentlyDeleteNote: vi.fn(),
@@ -89,7 +94,7 @@ describe("Nextcloud Sync Module", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    dropCredentialsCache();
+    resetNextcloudAuthForTests();
     mockSecureStorage.clear();
     localStorage.clear();
     mockServer = new MockWebDAVServer();
@@ -213,6 +218,19 @@ describe("Nextcloud Sync Module", () => {
         await getStoredCredentials();
         await clearCredentials();
         expect(await getStoredCredentials()).toBeNull();
+      });
+
+      // Review 2026-12-02: a read while the keystore deleted them cached them again
+      // for a minute, so the app went on syncing as the signed-out account
+      it("forgets them when they are read while being cleared", async () => {
+        const { deleteSecureCredential } = await import("./secureStorage.js");
+        deleteSecureCredential.mockImplementationOnce(async (key) => {
+          await getStoredCredentials(); // e.g. an auto-sync asking in between
+          mockSecureStorage.delete(key);
+        });
+        await clearCredentials();
+        expect(await getStoredCredentials()).toBeNull();
+        expect(await isAuthenticated()).toBe(false);
       });
 
       it("reads them again once the cache has expired", async () => {

@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "targets": ["deb", "rpm", "appimage"],
+    "linux": {
+      "deb": {
+        "section": "utils",
+        "depends": ["libasound2"]
+      },
+      "rpm": {
+        "release": "1",
+        "depends": ["libasound.so.2()(64bit)"]
+      }
+    }
+  }
+}

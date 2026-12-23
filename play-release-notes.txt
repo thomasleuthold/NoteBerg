@@ -12,13 +12,14 @@ CHANGELOG.md are deliberately left out.
 Only the current release is kept here; older release notes live in git history.
 
 
-0.5.44 -- 498 characters
+0.5.45 -- 498 characters
 ------------------------
 <en-US>
-- New: text boxes. Tap anywhere on the page to type there, drag to move, change the width. Works on PDF pages too.
-- New: share a notebook with another Nextcloud user (preview, off by default in Settings).
-- New: tasks get a name, status, priority and due date; filter and sort them in Markers.
-- Edits made on two devices are now merged instead of one replacing the other.
-- Exported PDFs keep your text's layout, are searchable, and show task checkboxes.
-- New: Rate this app (Settings > About).
+- New: sync with Google Drive or OneDrive, with optional passphrase encryption.
+- New: edit a PDF's pages: delete pages (your writing stays), insert blank pages or pages from another PDF. All undoable.
+- New: "Fit to Page" scales an image to fill the page.
+- Encrypt Local Data now also covers PDFs, images and recordings.
+- Faster search in PDFs; it finds note titles too.
+- Warning when notes cannot be saved (storage full).
+- If you sync across devices, update them all before editing PDF pages.
 </en-US>

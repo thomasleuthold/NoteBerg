@@ -33,6 +33,11 @@ vi.mock("../../modules/storage.js", () => ({
   updateNote: (...args) => updateNote(...args),
 }));
 
+const reportWrite = vi.fn();
+vi.mock("../../modules/storage_health/storageHealth.js", () => ({
+  reportWrite: (...args) => reportWrite(...args),
+}));
+
 import { getEncryptionKey, isAppUnlocked } from "../../modules/masterPassword.js";
 
 describe("StrokeManager", () => {
@@ -45,6 +50,14 @@ describe("StrokeManager", () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  // A refused write in the worker must reach the user (storage health), not
+  // only the worker's console.
+  it("forwards the worker's write outcomes to storage health", () => {
+    const report = { ok: false, stores: ["noteContent"], kind: "quota", message: "full" };
+    strokeManager.worker.answer({ type: "STORAGE_WRITE", report });
+    expect(reportWrite).toHaveBeenCalledWith(report);
   });
 
   // Review P4, 4.9: posting every stroke on every pen lift stalled writing on a

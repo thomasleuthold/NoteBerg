@@ -15,8 +15,8 @@ const notePath = (id) => `/NoteBerg/notebooks/${NB}/notes/${id}.json`;
 const notebookPath = `/NoteBerg/notebooks/${NB}/_notebook.json`;
 
 /** A local copy of what the server holds for a file, as the app stores it after a sync. */
-function synced(local, server, path) {
-  return { ...local, synced: true, lastSyncedEtag: server.files.get(path).etag };
+async function synced(local, server, path) {
+  return { ...local, synced: true, lastSyncedEtag: (await server.files.get(path)).etag };
 }
 
 /** The requests since `from`, reduced to what a build without sharing must still send. */
@@ -121,10 +121,10 @@ export async function runStory({ newServer, fullSync, hasRemoteChanges }) {
   // 1. First sync: everything is new and goes up
   let r = await fullSync([notebook], [n1, n2, quick]);
   record("first sync uploads everything", counts(r));
-  notebook = synced(notebook, server, notebookPath);
-  n1 = synced(n1, server, notePath("n1"));
-  n2 = synced(n2, server, notePath("n2"));
-  quick = synced(quick, server, "/NoteBerg/quickNotes/q1.json");
+  notebook = await synced(notebook, server, notebookPath);
+  n1 = await synced(n1, server, notePath("n1"));
+  n2 = await synced(n2, server, notePath("n2"));
+  quick = await synced(quick, server, "/NoteBerg/quickNotes/q1.json");
 
   // 2. Nothing changed anywhere
   r = await fullSync([notebook], [n1, n2, quick]);
@@ -135,8 +135,8 @@ export async function runStory({ newServer, fullSync, hasRemoteChanges }) {
   record("change check of an unchanged notebook", { changed });
 
   // 4. Another device adds a stroke to n1; this device downloads it
-  const remote1 = JSON.parse(server.files.get(notePath("n1")).content);
-  server.seedNote(
+  const remote1 = JSON.parse((await server.files.get(notePath("n1"))).content);
+  await server.seedNote(
     NB,
     {
       ...remote1,
@@ -156,12 +156,12 @@ export async function runStory({ newServer, fullSync, hasRemoteChanges }) {
     modified: 50,
     version: 2,
     synced: true,
-    lastSyncedEtag: server.files.get(notePath("n1")).etag,
+    lastSyncedEtag: (await server.files.get(notePath("n1"))).etag,
   };
 
   // 5. Both devices edit n2: this one adds a stroke, the other changes the text
-  const remote2 = JSON.parse(server.files.get(notePath("n2")).content);
-  server.seedNote(
+  const remote2 = JSON.parse((await server.files.get(notePath("n2"))).content);
+  await server.seedNote(
     NB,
     { ...remote2, content: "<p>Milk</p><p>Bread</p>", modified: 60, version: 2 },
     {},
@@ -178,14 +178,14 @@ export async function runStory({ newServer, fullSync, hasRemoteChanges }) {
   n2 = {
     ...n2,
     synced: true,
-    lastSyncedEtag: server.files.get(notePath("n2")).etag,
+    lastSyncedEtag: (await server.files.get(notePath("n2"))).etag,
   };
 
   // 6. A note goes to the recycle bin here
   n1 = { ...n1, deleted: true, deletedAt: 80, modified: 80, version: 3, synced: false };
   r = await fullSync([notebook], [n1, n2, quick]);
   record("a note is moved to the recycle bin", counts(r));
-  n1 = synced(n1, server, notePath("n1"));
+  n1 = await synced(n1, server, notePath("n1"));
 
   // 7. ... and purged for good
   n1 = { id: "n1", notebookId: NB, purged: true, deleted: true, synced: false };
@@ -193,11 +193,11 @@ export async function runStory({ newServer, fullSync, hasRemoteChanges }) {
   record("a note is purged", counts(r));
 
   // 8. Another device purges n2: the tombstone reaches this device
-  server.seedTombstone(NB, {
+  await server.seedTombstone(NB, {
     notes: [{ id: "n2", deletedAt: 90 }],
     notebooks: [],
   });
-  server.files.delete(notePath("n2"));
+  await server.files.delete(notePath("n2"));
   r = await fullSync([notebook], [n2, quick]);
   record("another device purged a note", counts(r));
 
@@ -246,15 +246,15 @@ export const NEWER_APP_NOTE = {
  */
 export async function runOlderAppRoundTrip({ newServer, fullSync }) {
   const server = newServer();
-  server.seedNotebook(NB, { title: "Work", modified: 10 });
-  server.seedNote(NB, NEWER_APP_NOTE);
+  await server.seedNotebook(NB, { title: "Work", modified: 10 });
+  await server.seedNote(NB, NEWER_APP_NOTE);
   const notebook = {
     id: NB,
     title: "Work",
     created: 1,
     modified: 10,
     synced: true,
-    lastSyncedEtag: server.files.get(notebookPath).etag,
+    lastSyncedEtag: (await server.files.get(notebookPath)).etag,
   };
 
   const first = await fullSync([notebook], []);
@@ -273,13 +273,13 @@ export async function runOlderAppRoundTrip({ newServer, fullSync }) {
     modified: 3000,
     version: (downloaded.version ?? 0) + 1,
     synced: false,
-    lastSyncedEtag: server.files.get(notePath("n1")).etag,
+    lastSyncedEtag: (await server.files.get(notePath("n1"))).etag,
   };
   await fullSync([notebook], [edited]);
 
   return {
     onServerBefore: NEWER_APP_NOTE,
     downloadedByApp,
-    onServerAfter: JSON.parse(server.files.get(notePath("n1")).content),
+    onServerAfter: JSON.parse((await server.files.get(notePath("n1"))).content),
   };
 }

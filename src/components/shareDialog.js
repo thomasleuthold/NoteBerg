@@ -19,6 +19,7 @@ import { recordOwnerShares } from "../modules/sharing/ownerShares.js";
 import { PERMISSION, SHARE_MODE_PERMISSIONS } from "../modules/sharing/sharePermissions.js";
 import { getNotebookFolder } from "../modules/storagePaths.js";
 import { escapeHtml } from "../utils/escapeHtml.js";
+import { focusSoon } from "../utils/focusSoon.js";
 import { showConfirmDialog } from "./modals.js";
 
 const IS_NEXTCLOUD = import.meta.env.VITE_PLATFORM === "nextcloud";
@@ -316,6 +317,6 @@ export function showShareDialog(notebook) {
     loadShares().then(() => {
       dialog.dataset.state = "ready";
     });
-    setTimeout(() => searchInput.focus(), 0);
+    focusSoon(searchInput, { delay: 0 });
   });
 }

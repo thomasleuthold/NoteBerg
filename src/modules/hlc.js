@@ -41,9 +41,20 @@ export function parseStamp(stamp) {
   };
 }
 
-/** The device that made a (plain) stamp. */
+const devices = new Map();
+/**
+ * The device that made a (plain) stamp. Merges ask this for the same few
+ * stamps over and over (every element against every shift): remembered.
+ */
 export function stampDevice(stamp) {
-  return parseStamp(stamp)?.device ?? "";
+  if (typeof stamp !== "string") return "";
+  let device = devices.get(stamp);
+  if (device === undefined) {
+    device = parseStamp(stamp)?.device ?? "";
+    if (devices.size > 20_000) devices.clear();
+    devices.set(stamp, device);
+  }
+  return device;
 }
 
 /** The largest stamp a note carries anywhere, or "". */

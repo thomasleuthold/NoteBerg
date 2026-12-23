@@ -64,6 +64,7 @@ vi.mock("idb", () => ({
 }));
 
 vi.mock("./storage.js", () => ({
+  isLocalEncryptionEnabled: vi.fn(() => Promise.resolve(false)),
   getSetting: vi.fn((key) => Promise.resolve(settings.get(key) ?? null)),
   setSetting: vi.fn((key, value) => {
     settings.set(key, value);

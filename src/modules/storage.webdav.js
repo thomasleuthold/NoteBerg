@@ -1371,27 +1371,37 @@ function _isWritePending(id) {
 /**
  * Whether the server's copy of a note moved on since this client last read or
  * wrote it.
+ * @param {string} id
+ * @param {{strict?: boolean}} [options] - strict (a page operation, pdf_pages_design.md
+ *   D13): what cannot be told throws instead of reading as "unchanged", and a
+ *   save of ours under way is waited for first
  * @returns {Promise<string|null>} the tracked etag it was measured against when
  *   the file changed; null when it did not, when that cannot be told, or while a
  *   save of ours is under way (that save merges with whatever it finds)
  */
-export async function remoteNoteChange(id) {
+export async function remoteNoteChange(id, { strict = false } = {}) {
   // Why a look found nothing, at debug level (the console's "Verbose" filter):
   // a look runs every few seconds while a note is open
   const nothing = (reason) => {
     console.debug(`[WebDAV] Live check of ${id}: ${reason}`);
     return null;
   };
+  // Not "unchanged" but "not known": strict callers must not go on
+  const unknown = (reason) => {
+    if (strict) throw new Error(`Live check of ${id} failed: ${reason}`);
+    return nothing(reason);
+  };
+  if (strict && _isWritePending(id)) await flushNoteWrites(id).catch(() => {});
   const known = _noteSync.get(id)?.etag;
   const notebookId = _notePathCache.get(id);
-  if (!known) return nothing("no etag tracked for the note");
-  if (notebookId === undefined) return nothing("the note's location is not known");
+  if (!known) return unknown("no etag tracked for the note");
+  if (notebookId === undefined) return unknown("the note's location is not known");
   if (_isWritePending(id)) return nothing("a save of ours is under way");
   let path;
   try {
     path = getNotePath(id, notebookId);
   } catch {
-    return nothing("its share has ended");
+    return unknown("its share has ended");
   }
   const res = await fetch(davUrl(path), {
     method: "PROPFIND",
@@ -1405,11 +1415,11 @@ export async function remoteNoteChange(id) {
     credentials: "same-origin",
     body: `<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>`,
   });
-  if (!res.ok && res.status !== 207) return nothing(`PROPFIND answered ${res.status}`);
+  if (!res.ok && res.status !== 207) return unknown(`PROPFIND answered ${res.status}`);
   const xml = await res.text();
   const raw = xml.match(/<(?:[\w-]+:)?getetag[^>]*>([^<]*)</i)?.[1];
   const etag = bareEtag(raw?.replace(/&quot;/g, '"').trim());
-  if (!etag) return nothing("PROPFIND sent no etag");
+  if (!etag) return unknown("PROPFIND sent no etag");
   if (etag === known) return nothing(`unchanged (${etag})`);
   if (_isWritePending(id)) return nothing("a save of ours started meanwhile");
   console.debug(`[WebDAV] Live check of ${id}: changed (${known} -> ${etag})`);
@@ -1753,6 +1763,34 @@ export async function saveMediaForNote(blob, fileId, noteId, notebookId) {
 }
 
 /**
+ * Which of these files the note's media folder does not hold yet. A file never
+ * changes under its id (an edit such as a crop saves a new file), so one that
+ * is there needs no upload: a media save then sends only new files, not the
+ * note's PDFs again each time (pdf_pages_design.md §3). The folder is listed once.
+ * If it cannot be listed, every file counts as missing (uploading again is
+ * safe, skipping one is not).
+ * @param {string[]} fileIds
+ * @returns {Promise<string[]>} the missing ids, in the given order, each once
+ */
+export async function missingNoteMedia(noteId, notebookId, fileIds) {
+  const wanted = [...new Set(fileIds.filter(Boolean))];
+  if (wanted.length === 0) return [];
+  let files;
+  try {
+    files = await davList(getNoteMediaFolder(noteId, notebookId));
+  } catch (_e) {
+    return wanted;
+  }
+  const present = new Set();
+  for (const path of files) {
+    const name = path.replace(/\/$/, "").split("/").pop();
+    const dotIdx = name.lastIndexOf(".");
+    present.add(dotIdx > 0 ? name.slice(0, dotIdx) : name);
+  }
+  return wanted.filter((id) => !present.has(id));
+}
+
+/**
  * Delete media binaries on the server that are no longer referenced by the note.
  * Mirrors the native sync layer's cleanupOrphanedMedia — without it, deleting an
  * image/PDF/recording in the NC app leaves its binary in the folder forever.
@@ -1776,6 +1814,17 @@ export async function cleanupNoteMedia(noteId, notebookId, validFileIds) {
     _fileCache.delete(fileId);
     _fileLocationCache.delete(fileId);
   }
+}
+
+/** What getFile's Blob reports as type and size (storage.js reads it without the content). */
+export async function getFileInfo(id) {
+  const blob = await getFile(id);
+  return blob ? { type: blob.type, size: blob.size } : null;
+}
+
+/** Files on the server are never encrypted by this app: no getFile error means "unreadable". */
+export function isUnreadableFileError(_error) {
+  return false;
 }
 
 export async function getFile(id) {
@@ -1904,7 +1953,31 @@ export async function isLocalEncryptionEnabled() {
 export async function fixCorruptedNotes() {
   return { fixed: 0 };
 }
-export async function migrateNotesToEncrypted() {}
+// PDFs are not read ahead here: that would download every one of them
+export async function listPdfFileIds() {
+  return [];
+}
+export async function listStoredNoteIds() {
+  return [];
+}
+export async function listStoredFileIds() {
+  return [];
+}
+export async function convertNoteEncryption() {
+  return "unchanged";
+}
+export async function convertFileEncryption() {
+  return "unchanged";
+}
+export async function listStoredNotebookIds() {
+  return [];
+}
+export async function convertNotebookEncryption() {
+  return "unchanged";
+}
+export async function deleteUnreadableFiles() {
+  return 0;
+}
 export async function updateNoteEtag() {}
 
 // ─── Merge baselines ─────────────────────────────────────────────────────────

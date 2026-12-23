@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MockNextcloud, wireMockNextcloud } from "./__fixtures__/mockOcsServer.js";
 import { fullSync, SharedRootMissingError, syncSharedNotebook } from "./nextcloudSync.js";
 import { clearSharedNotebookBases, setSharedNotebookBases } from "./storagePaths.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
 
 vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -34,6 +35,11 @@ vi.mock("./storage.js", async (importOriginal) => ({
   ...(await importOriginal()),
   saveFile: vi.fn(async () => "file-id"),
   getFile: vi.fn(async () => new Blob(["x"], { type: "image/png" })),
+  // The type and size of what getFile gives, as storage.js reads them without the content
+  getFileInfo: vi.fn(async (id) => {
+    const blob = await (await import("./storage.js")).getFile(id);
+    return blob ? { type: blob.type, size: blob.size } : null;
+  }),
   checkFileExists: vi.fn(async () => false),
   deleteFile: vi.fn(),
   permanentlyDeleteNote: vi.fn(),
@@ -110,6 +116,7 @@ beforeEach(async () => {
   bob = nc.dav("bob");
   wireMockNextcloud(fetch, nc);
   secrets.clear();
+  resetNextcloudAuthForTests();
   secrets.set(
     "nextcloud_credentials",
     JSON.stringify({

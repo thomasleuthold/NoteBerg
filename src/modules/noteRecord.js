@@ -26,6 +26,10 @@ export const INDEX_FIELDS = new Set([
   "hasStrokes",
   "hasContent",
   "hasRecognition",
+  // The page format of a note without a PDF (pdf_pages_design.md §8): absent is
+  // the default (A4 portrait), so a note stored before it was listed here
+  // reads as what it has. The overview's Edit dialog reads it from the index
+  "pageFormat",
   "media", // metadata-only snapshot — see splitNote()
   "recordings", // metadata-only snapshot — see splitNote()
 ]);

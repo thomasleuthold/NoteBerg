@@ -5,6 +5,15 @@
  *
  *   <div class="text-box" data-box-id="tb_…" data-x="640" data-y="312" data-w="400">…</div>
  *
+ * A box whose position follows recorded shifts (pdf_pages_design.md D11, §9 R9)
+ * also carries where its position was last set and what it had seen then:
+ *
+ *   data-y0="312" data-at="<stamp>" data-seen="<stamp> <stamp>"
+ *
+ * Its `data-y` is then `data-y0` with the shifts it had not seen replayed
+ * (boxShifts.js). Old clients drop these attributes; a box without `data-seen`
+ * is never replayed.
+ *
  * Every top-level node before the first box is the implicit main box: today's
  * unwrapped text, with no attributes. A note without boxes is therefore stored
  * exactly as before, and every function here returns such a note unchanged,
@@ -83,16 +92,29 @@ function isBlankText(node) {
   return node.nodeType === 3 && node.textContent.trim() === "";
 }
 
-function readInt(element, name) {
+function readNumber(element, name) {
   const raw = element.getAttribute(name);
   if (raw === null || !/^-?\d+(\.\d+)?$/.test(raw.trim())) return null;
-  return Math.round(Number(raw));
+  return Number(raw);
+}
+
+function readInt(element, name) {
+  const value = readNumber(element, name);
+  return value === null ? null : Math.round(value);
+}
+
+/**
+ * A position as stored: shifts are fractional (page heights in content px
+ * are), and rounding them away would let a replayed position drift.
+ */
+export function formatPosition(value) {
+  return String(Math.round(value * 1000) / 1000);
 }
 
 /** A box's geometry from its attributes, or null when it is missing or makes no sense. */
 function readGeometry(element) {
   const x = readInt(element, "data-x");
-  const y = readInt(element, "data-y");
+  const y = readNumber(element, "data-y");
   const w = readInt(element, "data-w");
   if (x === null || y === null || w === null) return null;
   if (x < 0 || y < 0 || w < MIN_BOX_WIDTH || x + w > PAGE_WIDTH) return null;
@@ -120,6 +142,9 @@ function unwrapInnerBoxes(body) {
  * @property {number|null} y - content px, top edge; null while it needs a place (invalid geometry)
  * @property {number} w - content px, width
  * @property {string} html - the box's inner HTML
+ * @property {number} [y0] - where its position was last set (shift replay)
+ * @property {string} [at] - the stamp of when it was set
+ * @property {string} [seen] - the shifts it had seen then: stamps, space-separated
  */
 
 /**
@@ -142,6 +167,24 @@ function unwrapInnerBoxes(body) {
  *   merge passes a deterministic one, so both writers agree)
  * @returns {ParsedContent}
  */
+/**
+ * Names for the boxes of one parse whose id is missing or already taken (an
+ * old client duplicated a box): `<id>~2`, `<id>~3`, ... and `tb_unnamed_<n>`.
+ * The same for the same HTML wherever it is parsed (the merge, the stamper,
+ * the shift replay), so they agree on the names.
+ * @returns {(id: string) => string}
+ */
+export function duplicateIdNamer() {
+  const counts = new Map();
+  let unnamed = 0;
+  return (id) => {
+    if (!id) return `tb_unnamed_${++unnamed}`;
+    const n = (counts.get(id) ?? 1) + 1;
+    counts.set(id, n);
+    return `${id}~${n}`;
+  };
+}
+
 export function parseContent(html, { newId = () => newBoxId() } = {}) {
   const source = html ?? "";
   if (!mayHaveBoxes(source)) return { main: source, boxes: [] };
@@ -157,16 +200,29 @@ export function parseContent(html, { newId = () => newBoxId() } = {}) {
   for (const node of [...body.childNodes]) {
     if (isBoxElement(node)) {
       let id = node.getAttribute("data-box-id")?.trim() ?? "";
-      if (!id || seen.has(id)) id = newId(id);
+      if (!id || seen.has(id)) {
+        // A new name, not taken either (a third copy, or an id like "x~2" written before)
+        const original = id;
+        do id = newId(original);
+        while (seen.has(id));
+      }
       seen.add(id);
       const geometry = readGeometry(node);
-      boxes.push({
+      const box = {
         id,
         x: geometry?.x ?? MAIN_BOX_GEOMETRY.x,
         y: geometry?.y ?? null,
         w: geometry?.w ?? DEFAULT_BOX_WIDTH,
         html: node.innerHTML,
-      });
+      };
+      // The shift record only with a position it belongs to
+      if (geometry) {
+        const y0 = readNumber(node, "data-y0");
+        const at = node.getAttribute("data-at");
+        const seen = node.getAttribute("data-seen");
+        if (y0 !== null && at !== null && seen !== null) Object.assign(box, { y0, at, seen });
+      }
+      boxes.push(box);
     } else if (boxes.length === 0) {
       main += nodeHtml(node);
     } else if (!isBlankText(node)) {
@@ -182,8 +238,15 @@ export function boxHtml(box) {
   const geometry =
     box.y === null || box.y === undefined
       ? ""
-      : ` data-x="${Math.round(box.x)}" data-y="${Math.round(box.y)}" data-w="${Math.round(box.w)}"`;
-  return `<div class="${TEXT_BOX_CLASS}" data-box-id="${escapeAttr(box.id)}"${geometry}>${box.html}</div>`;
+      : ` data-x="${Math.round(box.x)}" data-y="${formatPosition(box.y)}" data-w="${Math.round(box.w)}"`;
+  const record =
+    geometry &&
+    typeof box.y0 === "number" &&
+    typeof box.at === "string" &&
+    typeof box.seen === "string"
+      ? ` data-y0="${formatPosition(box.y0)}" data-at="${escapeAttr(box.at)}" data-seen="${escapeAttr(box.seen)}"`
+      : "";
+  return `<div class="${TEXT_BOX_CLASS}" data-box-id="${escapeAttr(box.id)}"${geometry}${record}>${box.html}</div>`;
 }
 
 /**

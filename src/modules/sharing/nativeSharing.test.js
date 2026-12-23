@@ -8,6 +8,7 @@ import { fetch } from "@tauri-apps/plugin-http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MockNextcloud, wireMockNextcloud } from "../__fixtures__/mockOcsServer.js";
 import { getNotebookFolder } from "../storagePaths.js";
+import { resetNextcloudAuthForTests } from "../sync_providers/nextcloud/nextcloudAuth.js";
 import {
   createNativeShareStore,
   discardStrandedChanges,
@@ -65,6 +66,7 @@ beforeEach(() => {
   db.notebooks.clear();
   db.notes.clear();
   secrets.clear();
+  resetNextcloudAuthForTests();
   nc = new MockNextcloud();
   nc.addUser("alice", { displayName: "Alice" });
   nc.addUser("bob");

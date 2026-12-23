@@ -8,8 +8,9 @@
 import { fetch } from "@tauri-apps/plugin-http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MockWebDAVServer, wireMockServer } from "./__fixtures__/mockWebDAVServer.js";
-import { hasRemoteChanges, listFiles, listFolders } from "./nextcloudSync.js";
+import { clearCredentials, hasRemoteChanges, listFiles, listFolders } from "./nextcloudSync.js";
 import { clearSharedNotebookBases, markShareEnded } from "./storagePaths.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
 
 // --- Mocks ---
 
@@ -63,6 +64,7 @@ describe("Nextcloud Sync Module", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSecureStorage.clear();
+    resetNextcloudAuthForTests();
     mockServer = new MockWebDAVServer();
     wireMockServer(fetch, mockServer);
 
@@ -153,10 +155,15 @@ describe("Nextcloud Sync Module", () => {
       expect(gets).toHaveLength(0);
     });
 
-    it("returns false (not throw) when not authenticated", async () => {
-      mockSecureStorage.clear();
+    it("returns false (not throw) when not authenticated, without asking the server", async () => {
+      // Signed in a moment ago (the credentials are cached), then signed out
+      await listFolders("/NoteBerg/notebooks");
+      await clearCredentials();
+      mockServer.requests.length = 0;
       const result = await hasRemoteChanges("nb1", []);
       expect(result).toBe(false);
+      // false because nobody is signed in, not because a request found nothing
+      expect(mockServer.requests).toEqual([]);
     });
 
     it("does not look at a notebook whose share ended, nor warn about it", async () => {

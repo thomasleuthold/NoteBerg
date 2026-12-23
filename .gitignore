@@ -53,7 +53,8 @@ src-tauri/target/
 *.AppImage
 
 # Rust
-Cargo.lock
+# src-tauri/Cargo.lock is committed on purpose: without it each machine (Windows VM,
+# CI) resolves its own versions, and a newer tauri-macros broke the pinned tauri.
 
 # Android signing
 *.keystore
@@ -86,3 +87,8 @@ Google_Play/output.zip
 
 # Private release planning
 /release-planning/
+
+# Secrets that must never be committed (see src/build/googleClientSecret.js)
+secrets/
+client_secret*.json
+*.token.json

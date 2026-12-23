@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   boxHtml,
   clampBox,
+  duplicateIdNamer,
   fitNewBox,
   inReadingOrder,
   MAIN_BOX_GEOMETRY,
@@ -55,6 +56,32 @@ describe("notes without boxes", () => {
   it("are recognized without parsing", () => {
     expect(mayHaveBoxes("<p>x</p>")).toBe(false);
     expect(mayHaveBoxes(box("tb_1", 0, 0, 400, "<p>x</p>"))).toBe(true);
+  });
+});
+
+describe("duplicated box ids (an old client copied a box)", () => {
+  const box = (id, y) =>
+    `<div class="text-box" data-box-id="${id}" data-x="10" data-y="${y}" data-w="300"><p>${y}</p></div>`;
+
+  it("gives every copy its own name, the second as before", () => {
+    const html = `${box("a", 0)}${box("a", 100)}${box("a", 200)}`;
+    const ids = parseContent(html, { newId: duplicateIdNamer() }).boxes.map((b) => b.id);
+    expect(ids).toEqual(["a", "a~2", "a~3"]);
+  });
+
+  it("does not take a name another box already has", () => {
+    const html = `${box("a", 0)}${box("a~2", 50)}${box("a", 100)}`;
+    const ids = parseContent(html, { newId: duplicateIdNamer() }).boxes.map((b) => b.id);
+    expect(new Set(ids).size).toBe(3);
+    expect(ids.slice(0, 2)).toEqual(["a", "a~2"]);
+  });
+
+  it("names the same HTML the same in every parse", () => {
+    const html = `${box("a", 0)}${box("", 10)}${box("a", 100)}`;
+    const once = parseContent(html, { newId: duplicateIdNamer() }).boxes.map((b) => b.id);
+    const again = parseContent(html, { newId: duplicateIdNamer() }).boxes.map((b) => b.id);
+    expect(again).toEqual(once);
+    expect(once).toEqual(["a", "tb_unnamed_1", "a~2"]);
   });
 });
 
@@ -124,12 +151,31 @@ describe("parseContent", () => {
 });
 
 describe("serialize", () => {
-  it("writes geometry as integer attributes, never as style", () => {
+  it("writes geometry as attributes, never as style: x and w whole, y to a thousandth", () => {
+    // y keeps its fraction: recorded shifts are fractional (pdf_pages_design.md §9 R9)
     const html = boxHtml({ id: "tb_1", x: 10.4, y: 20.6, w: 300, html: "<p>x</p>" });
     expect(html).toBe(
-      '<div class="text-box" data-box-id="tb_1" data-x="10" data-y="21" data-w="300"><p>x</p></div>',
+      '<div class="text-box" data-box-id="tb_1" data-x="10" data-y="20.6" data-w="300"><p>x</p></div>',
     );
+    expect(boxHtml({ id: "tb_1", x: 0, y: 1 / 3, w: 300, html: "" })).toContain('data-y="0.333"');
     expect(html).not.toContain("style");
+  });
+
+  it("keeps a box's shift record through parse and serialize (pdf_pages_design.md D11)", () => {
+    const html =
+      '<div class="text-box" data-box-id="tb_1" data-x="10" data-y="512.25" data-w="300" ' +
+      'data-y0="312" data-at="S2" data-seen="S0 S1"><p>x</p></div>';
+    const [box] = parseContent(html).boxes;
+    expect(box).toMatchObject({ y: 512.25, y0: 312, at: "S2", seen: "S0 S1" });
+    expect(serializeContent(parseContent(html))).toBe(html);
+  });
+
+  it("drops an incomplete shift record: the box is then not replayed", () => {
+    const html =
+      '<div class="text-box" data-box-id="tb_1" data-x="10" data-y="512" data-w="300" data-y0="312"><p>x</p></div>';
+    const [box] = parseContent(html).boxes;
+    expect(box.y0).toBeUndefined();
+    expect(serializeContent(parseContent(html))).not.toContain("data-y0");
   });
 
   it("normalizes a note once and then leaves it alone", () => {

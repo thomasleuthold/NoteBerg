@@ -88,16 +88,18 @@ import { isAppUnlocked } from "../modules/masterPassword.js";
 import { getCurrentMode, getCurrentNoteId } from "../modules/router.js";
 import { getFileStats, saveNote, __store as store } from "../modules/storage.js";
 import { getIsSyncing, performSync } from "../modules/sync.js";
+import { showReplaceAllBlockedDialog } from "./backupModals.js";
 import {
   describeRestoreError,
   formatBytes,
   formatRelativeTime,
   preflightMessage,
+  prepareReplaceAll,
   progressDetail,
   renderBackupSection,
   runRestoreFlow,
 } from "./backupSection.js";
-import { showAlertDialog } from "./modals.js";
+import { showAlertDialog, showConfirmDialog } from "./modals.js";
 
 async function renderInto() {
   const div = document.createElement("div");
@@ -355,5 +357,62 @@ describe("runRestoreFlow", () => {
     );
     expect(suspendAutoSync).not.toHaveBeenCalled();
     expect(updated).not.toHaveBeenCalled();
+  });
+});
+
+describe("prepareReplaceAll (a restore that replaces everything)", () => {
+  // Replacing everything is refused while a sync is connected: purging and
+  // re-uploading looks like a mass deletion to the server.
+  const connected = (extra = {}) => ({
+    loadNextcloudSync: async () => ({ isAuthenticated: async () => true, ...extra }),
+  });
+
+  beforeEach(() => {
+    showReplaceAllBlockedDialog.mockReset();
+    showConfirmDialog.mockReset();
+    showConfirmDialog.mockResolvedValue(true);
+  });
+
+  it("goes straight to the confirmation when no sync is connected", async () => {
+    const result = await prepareReplaceAll({
+      loadNextcloudSync: async () => ({ isAuthenticated: async () => false }),
+    });
+    expect(showReplaceAllBlockedDialog).not.toHaveBeenCalled();
+    expect(result).toBe(true);
+  });
+
+  it("offers to disconnect, and stops when the user backs out", async () => {
+    showReplaceAllBlockedDialog.mockResolvedValue(false);
+    const disconnectSync = vi.fn();
+    expect(await prepareReplaceAll(connected({ disconnectSync }))).toBe(false);
+    expect(disconnectSync).not.toHaveBeenCalled();
+    expect(showConfirmDialog).not.toHaveBeenCalled();
+  });
+
+  it("disconnects whichever provider is in use, not only Nextcloud", async () => {
+    showReplaceAllBlockedDialog.mockResolvedValue(true);
+    const disconnectSync = vi.fn(async () => {});
+    const clearCredentials = vi.fn(async () => {});
+    await prepareReplaceAll(connected({ disconnectSync, clearCredentials }));
+    expect(disconnectSync).toHaveBeenCalledTimes(1);
+    expect(clearCredentials).not.toHaveBeenCalled();
+  });
+
+  it("tells the footer that the sign-in changed", async () => {
+    showReplaceAllBlockedDialog.mockResolvedValue(true);
+    const heard = vi.fn();
+    window.addEventListener("nextcloud-auth-changed", heard);
+    await prepareReplaceAll(connected({ disconnectSync: vi.fn(async () => {}) }));
+    window.removeEventListener("nextcloud-auth-changed", heard);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it("then asks for the final confirmation, and returns the answer", async () => {
+    showReplaceAllBlockedDialog.mockResolvedValue(true);
+    showConfirmDialog.mockResolvedValue(false);
+    expect(await prepareReplaceAll(connected({ disconnectSync: vi.fn(async () => {}) }))).toBe(
+      false,
+    );
+    expect(showConfirmDialog).toHaveBeenCalledTimes(1);
   });
 });

@@ -12,75 +12,72 @@ NoteBerg: Handschrift-Notizen
 ## Kurzbeschreibung (max. 80 Zeichen)
 
 ```
-Handschriftliche Notizen & PDFs annotieren mit Stift - offline, Nextcloud-Sync
+Handschrift-Notizen & PDF-Annotation mit Stift - offline, Nextcloud & Cloud
 ```
 
 ## Vollständige Beschreibung (max. 4000 Zeichen)
 
 ```
-NoteBerg ist eine Notizen-App für Handschrift mit Stift: von Hand schreiben, PDFs annotieren und Text tippen in einem Notizbuch - offline, mit optionaler Synchronisierung mit deinem eigenen Nextcloud-Server. Open Source, ohne Konto, ohne Werbung.
+NoteBerg ist eine Notizen-App für Handschrift mit Stift: von Hand schreiben, PDFs annotieren und bearbeiten sowie Textfelder platzieren in einem Notizbuch - offline zuerst, mit optionalem Sync über Nextcloud, Google Drive oder OneDrive. Open Source, ohne Konto, ohne Werbung.
 
 HANDSCHRIFTLICHE NOTIZEN MIT DEINEM STIFT
-- Schreibe natürlich mit einem aktiven Stift oder S Pen - mit Druckempfindlichkeit
-- Stift und Textmarker mit frei wählbaren Farben
-- Lasso-Auswahl - Handschrift verschieben, skalieren, drehen und kopieren
-- Dein Stift wird automatisch erkannt: Der Stift schreibt, ein Finger verschiebt, zwei Finger zoomen und verschieben
-- Linierte und karierte Seitenhintergründe
-- Unbegrenztes Rückgängig/Wiederholen
+- Natürlich schreiben mit aktivem Stift oder S Pen (Druckempfindlichkeit)
+- Stift und Textmarker frei färbbar; Lasso-Auswahl zum Verschieben, Skalieren, Drehen und Kopieren
+- Automatische Stifterkennung: Stift schreibt, ein Finger verschiebt, zwei Finger zoomen
+- Linierte und karierte Seiten; unbegrenztes Rückgängig/Wiederholen
 
-PDF ANNOTIEREN
-- PDFs importieren und mit Stift, Textmarker und Text annotieren
-- Jede Notiz als PDF mit A4-Seitenumbruch exportieren
+PDF ANNOTIEREN & SEITEN BEARBEITEN
+- PDFs importieren und mit Stift, Textmarker und Textfeldern annotieren
+- Seiten bearbeiten: löschen (Notizen bleiben auf einer leeren Seite), leere Seiten (A4/Letter, Hoch-/Querformat) oder Seiten aus anderen PDFs einfügen - alles rückgängig machbar
+- PDF-Export (A4/Letter, Hoch-/Querformat) mit Vektor-Stiftannotationen, Aufgaben-Checkboxen und durchsuchbarem Text
 
-NEXTCLOUD-SYNC - SELBST GEHOSTET, OPTIONAL
-- Synchronisiere deine Notizbücher per WebDAV mit deinem eigenen Nextcloud-Server
-- Sichere Nextcloud-Anmeldung (Login Flow v2) - dein Hauptpasswort wird nie in der App eingegeben
-- Offline zuerst - alle Notizen liegen auf deinem Gerät und funktionieren ohne Internet
-- Konfliktlösung für Änderungen auf mehreren Geräten
-- Dieselben Notizen auf Android, unter Windows und in der NoteBerg-App für Nextcloud
+FLEXIBLER SYNC - NEXTCLOUD, GOOGLE DRIVE ODER ONEDRIVE (OPTIONAL)
+- Selbst gehosteter Nextcloud-Sync per WebDAV, sicherer Login Flow v2 und optionales Teilen von Notizbüchern (Vorschau)
+- Google Drive oder OneDrive im eigenen App-Ordner, optional vor dem Upload auf dem Gerät per Passphrase verschlüsselt
+- Offline zuerst; Änderungen auf mehreren Geräten werden automatisch zusammengeführt
+- Dieselben Notizen auf Android, Windows, Linux und in der Nextcloud-App
 
-NOTIZEN MIT FORMATIERTEM TEXT
-- Texteditor mit Formatierung, Tabellen, Farben und Schriftgrößen
-- Aufgaben-Checkboxen direkt in deinen Notizen
-- Handschriftliche Notizen als Aufgabe markieren und alle offenen Aufgaben über alle Notizbücher sehen
+TEXTFELDER, FORMATIERTER TEXT & AUFGABEN
+- Tippe überall auf der Seite (auch auf PDFs) für ein Textfeld - verschieben, Breite ändern, an Linien/Karos ausrichten
+- Formatierter Text, Tabellen, Farben, Schriftgrößen und Aufgaben-Checkboxen
+- Handschrift als Aufgabe markieren (Name, Status, Priorität, Fälligkeitsdatum); Aufgaben über alle Notizbücher filtern und sortieren
 
-DOKUMENTE SCANNEN & FOTOS EINFÜGEN
-- Fotos aus Kamera oder Galerie einfügen
-- Der Dokument-Modus umrandet die Seite live, richtet sie gerade und gleicht Schatten aus - wie gescannt
-- Der Perspektiv-Zuschnitt findet die Seitenecken selbst
+DOKUMENTE SCANNEN & FOTOS
+- Fotos aus Kamera oder Galerie einfügen, inkl. „An Seite anpassen“
+- Dokument-Modus umrandet die Seite live, richtet sie gerade und gleicht Schatten aus
+- Perspektiv-Zuschnitt findet Seitenecken automatisch
 
 AUDIOAUFNAHME
-- Audio direkt in eine Notiz aufnehmen, mit gleichem Aufnahmepegel auf jedem Gerät
+- Audio direkt in eine Notiz aufnehmen, mit einheitlichem Aufnahmepegel auf jedem Gerät
 
 ORGANISIEREN UND SUCHEN
-- Notizbücher mit Vorschaubildern jeder Notiz
-- Volltextsuche über getippten Text und erkannte Handschrift
-- Papierkorb mit Wiederherstellung
+- Notizbücher mit Vorschaubildern; Papierkorb mit Wiederherstellung
+- Volltextsuche über Notiztitel, getippten Text, erkannte Handschrift und PDFs
 
 HANDSCHRIFTERKENNUNG (OPTIONAL)
-- Wandle Handschrift in durchsuchbaren Text um - mit einem KI-Bildmodell, das du selbst einrichtest: lokal (LM Studio, Ollama) oder als Cloud-API (OpenAI-kompatibel, Replicate)
-- Standardmäßig aus und immer manuell gestartet - nichts wird gesendet, bevor du ein Backend wählst und dem Ziel zustimmst
-- Kein eingebauter Dienst und kein mitgelieferter API-Schlüssel - du nutzt deinen eigenen
+- Handschrift in durchsuchbaren Text umwandeln mit eigenem KI-Bildmodell: lokal (LM Studio, Ollama) oder Cloud-API (OpenAI-kompatibel, Replicate)
+- Standardmäßig aus und manuell gestartet - nichts wird gesendet, bevor du zustimmst
+- Kein eingebauter Dienst und kein API-Schlüssel enthalten - du nutzt deinen eigenen
 
 DATENSCHUTZ & SICHERHEIT
-- Deine Notizen bleiben auf deinem Gerät; wir haben keine Server und keine Konten
-- Optionales Master-Passwort mit PBKDF2 + AES-256-GCM-Verschlüsselung
-- Nextcloud-Zugangsdaten im Android Keystore gespeichert, nie im Klartext
+- Deine Notizen bleiben auf deinem Gerät; keine Server, keine Konten, kein Tracking
+- Optionales Master-Passwort (PBKDF2 + AES-256-GCM) verschlüsselt Notizinhalte inkl. PDFs, Bildern und Aufnahmen auf dem Gerät
+- Optionale Ende-zu-Ende-Verschlüsselung per Passphrase für Google Drive und OneDrive
+- Sync-Zugangsdaten im Android Keystore, nie im Klartext
 
 SICHERN & WIEDERHERSTELLEN
-- Alle Notizbücher, Notizen, Bilder, PDFs und Aufnahmen in eine .zip-Datei sichern, optional mit Passwort geschützt (AES-256)
-- Die Wiederherstellung überschreibt nie still eine Notiz - ersetzte Kopien landen im Papierkorb
+- Alle Notizbücher, Notizen, Bilder, PDFs und Aufnahmen als .zip sichern, optional passwortgeschützt (AES-256)
+- Kein stilles Überschreiben - ersetzte Kopien landen im Papierkorb
 
 MEHR
-- Dunkelmodus
-- 9 Sprachen: Deutsch, Englisch, Spanisch, Französisch, Italienisch, Japanisch, Koreanisch, Portugiesisch, Chinesisch
+- Dunkelmodus; 9 Sprachen (Deutsch, Englisch, Spanisch, Französisch, Italienisch, Japanisch, Koreanisch, Portugiesisch, Chinesisch)
 
 OPEN SOURCE
 NoteBerg ist Open Source (MIT-Lizenz): https://github.com/thomasleuthold/NoteBerg
 
-NoteBerg ist in der Beta-Phase und wurde keinem formellen Sicherheitsaudit unterzogen - bitte speichere keine hochsensiblen Daten. Feedback und Fehlermeldungen sind über GitHub Issues willkommen.
+NoteBerg ist in der Beta-Phase ohne formelles Sicherheitsaudit - bitte keine hochsensiblen Daten speichern. Feedback und Fehlerberichte sind über GitHub Issues willkommen.
 ```
 
 ## Schlüsselwörter in diesem Eintrag
 
-Handschrift, handschriftliche Notizen, Notizen App, Notizbuch, Stift, S Pen, PDF annotieren, Nextcloud, Nextcloud Notizen, offline, selbst gehostet, WebDAV, Dokumente scannen, Handschrifterkennung, Open Source, Datenschutz.
+Handschrift, handschriftliche Notizen, Notizen App, Notizbuch, Stift, S Pen, PDF annotieren, PDF bearbeiten, Nextcloud, Google Drive, OneDrive, verschlüsselt, offline, selbst gehostet, WebDAV, Dokumente scannen, Handschrifterkennung, Textfelder, Open Source, Datenschutz.

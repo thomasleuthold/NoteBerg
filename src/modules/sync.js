@@ -33,6 +33,13 @@ import {
   setNoteBase,
   updateNoteEtag,
 } from "./storage.js";
+import {
+  beginSyncProgress,
+  endSyncProgress,
+  finishSyncPhase,
+  startSyncPhase,
+  tickSyncProgress,
+} from "./syncProgress.js";
 
 // Sync state
 let isSyncing = false;
@@ -56,6 +63,15 @@ function notifySyncStatusChange() {
     callback(isSyncing);
   }
   if (!isSyncing) for (const resolve of idleWaiters.splice(0)) resolve();
+}
+
+/**
+ * Free a slot that was taken without telling anyone (a sync that turned out not
+ * to be signed in): no status change to report, but whoever waits for idle goes on.
+ */
+function releaseSyncSlotQuietly() {
+  isSyncing = false;
+  for (const resolve of idleWaiters.splice(0)) resolve();
 }
 
 /**
@@ -102,6 +118,11 @@ export function getIsSyncing() {
  */
 export function getLastSyncResult() {
   return lastSyncResult;
+}
+
+/** Forget the last result: it was another server's (provider switch, disconnect). */
+export function resetLastSyncResult() {
+  lastSyncResult = null;
 }
 
 /**
@@ -244,10 +265,12 @@ async function applySyncResult(
   }
 
   // Save downloaded items
+  startSyncPhase("saving", result.downloaded.notebooks.length + result.downloaded.notes.length);
   console.log(
     `[Sync] fullSync returned: downloaded ${result.downloaded.notes.length} notes, ${result.downloaded.notebooks.length} notebooks; noteEtagsToUpdate=${result.noteEtagsToUpdate?.length ?? 0}; uploaded notes=${result.uploaded.notes.uploaded} notebooks=${result.uploaded.notebooks.uploaded}; conflicts notes=${result.conflicts?.notes?.length ?? 0}`,
   );
   for (const notebook of result.downloaded.notebooks) {
+    tickSyncProgress();
     // Check for race condition: has local notebook changed since sync started?
     const currentLocalNotebook = await getNotebook(notebook.id);
     const originalLocalNotebook = localNotebooksMap.get(notebook.id);
@@ -272,6 +295,7 @@ async function applySyncResult(
   }
 
   for (const note of result.downloaded.notes) {
+    tickSyncProgress();
     // A shared notebook's files are the sharer's: a note whose id belongs to a
     // different notebook here would overwrite one of this user's own notes
     if (sharedNotebookId && !(await belongsToSharedNotebook(note, sharedNotebookId))) {
@@ -342,6 +366,8 @@ async function applySyncResult(
     }
   }
 
+  finishSyncPhase();
+
   // Accept remote etag for notes whose server etag changed but content is not newer than local.
   // This silently updates lastSyncedEtag without downloading content or firing datachange.
   for (const { id, etag, modified } of result.noteEtagsToUpdate || []) {
@@ -396,6 +422,7 @@ async function syncSharedNotebooks(shared) {
     try {
       // A second pass only to upload what a conflict resolution kept locally
       for (let pass = 1; pass <= 2; pass++) {
+        startSyncPhase("listing", 0);
         const result = await syncSharedNotebook(
           notebook,
           notes.map((n) => ({ ...n })),
@@ -453,12 +480,27 @@ export async function performSync({
   skipConflictResolution = false,
   preferNewer = false,
 } = {}) {
-  if (isSyncing || !(await isAuthenticated())) {
-    console.log("Sync: Skipping (already syncing or not authenticated)");
+  if (isSyncing) {
+    console.log("Sync: Skipping (already syncing)");
+    return null;
+  }
+  // Take the slot before the first await: the sign-in check reads the keystore,
+  // and while it ran with the slot still free a provider switch (or a second
+  // sync) could start, then run alongside this one (review 2026-12-02, #1).
+  // Taken quietly: nobody is told "syncing" until the sign-in is known.
+  isSyncing = true;
+  let authenticated = false;
+  try {
+    authenticated = await isAuthenticated();
+  } finally {
+    if (!authenticated) releaseSyncSlotQuietly();
+  }
+  if (!authenticated) {
+    console.log("Sync: Skipping (not authenticated)");
     return null;
   }
 
-  isSyncing = true;
+  beginSyncProgress();
   notifySyncStatusChange();
   // How long a full sync takes, to tell whether it may run while someone writes
   // (review P4, 4.2): its long tasks are named after it (perfMonitor.js)
@@ -489,6 +531,7 @@ export async function performSync({
 
     for (let pass = 1; ; pass++) {
       console.log(`Sync: Starting ${silent ? "silent" : "manual"} sync (pass ${pass})...`);
+      startSyncPhase("listing", 0);
 
       notebooks = await getAllNotebooksForSync();
       // Fetch lightweight metadata only — no strokes, content, or media blobs.
@@ -630,6 +673,7 @@ export async function performSync({
     throw error;
   } finally {
     endStep();
+    endSyncProgress();
     isSyncing = false;
     notifySyncStatusChange();
   }

@@ -382,6 +382,57 @@ describe("live updates of the open note (Nextcloud app)", () => {
     expect(readOwner().strokes.find((s) => s.id === "s-bob").y[0]).toBe(180);
   });
 
+  describe("the sync before a page operation (pdf_pages_design.md D13)", () => {
+    /** The server answers the etag look with an error; everything else as before. */
+    function propfindAnswers(status) {
+      vi.stubGlobal("fetch", (url, options) =>
+        options?.method === "PROPFIND" && String(url).includes("/notes/n1.json")
+          ? Promise.resolve(new Response("", { status }))
+          : nc.handleRequest(url, options),
+      );
+    }
+
+    it("tells a failed look from an unchanged note: strict, it throws", async () => {
+      propfindAnswers(503);
+      await expect(storage.remoteNoteChange("n1")).resolves.toBeNull();
+      await expect(storage.remoteNoteChange("n1", { strict: true })).rejects.toThrow(/503/);
+    });
+
+    it("waits for a save of ours under way, then looks", async () => {
+      canvas.noteData.strokes.push(stroke("s-bob", 5));
+      canvas.strokeManager.markDirty();
+      const saving = canvas.strokeManager.forceSave();
+      const before = bob.requests.length;
+      await expect(storage.remoteNoteChange("n1", { strict: true })).resolves.toBeNull();
+      expect(requestsSince(before)).toContain("PROPFIND");
+      await saving;
+    });
+
+    it("reports the note as not synced when the server cannot be asked", async () => {
+      const { syncBefore } = await import("./pdfPages/pageOperationRunner.js");
+      propfindAnswers(500);
+      await expect(syncBefore(canvas)).resolves.toBe(false);
+    });
+
+    it("reports the note as not synced when a change it found cannot be taken in, even once more", async () => {
+      const { syncBefore } = await import("./pdfPages/pageOperationRunner.js");
+      aliceSaves((n) => ({ ...n, strokes: [...n.strokes, stroke("s-alice", 9)] }));
+      // The text is being reconciled at both looks
+      Object.defineProperty(canvas.liveText, "canTakeIn", { get: () => false });
+      await expect(syncBefore(canvas)).resolves.toBe(false);
+      expect(canvas.noteData.strokes.map((s) => s.id)).not.toContain("s-alice");
+    });
+
+    it("takes a collaborator's change in first, then lets the operation run", async () => {
+      const { syncBefore } = await import("./pdfPages/pageOperationRunner.js");
+      aliceSaves((n) => ({ ...n, strokes: [...n.strokes, stroke("s-alice", 9)] }));
+      // The user just tapped the page menu: not idle, but the operation asked for it now
+      canvas.liveRefresh.setIdle(false);
+      await expect(syncBefore(canvas)).resolves.toBe(true);
+      expect(canvas.noteData.strokes.map((s) => s.id)).toContain("s-alice");
+    });
+  });
+
   it("leaves a version a save of ours merged in the meantime to that save", async () => {
     aliceSaves((n) => ({ ...n, strokes: [...n.strokes, stroke("s-alice", 9)] }));
     const seen = await storage.remoteNoteChange("n1");

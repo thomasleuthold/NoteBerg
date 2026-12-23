@@ -78,7 +78,8 @@ export class PdfTextLayerManager {
     this.viewportHeight = viewportHeight;
 
     // Get all PDF page items
-    const pdfPages = this.mediaManager.getItems().filter((i) => i.type === "pdf-page");
+    // A blank page has no text (pdf_pages_design.md §6)
+    const pdfPages = this.mediaManager.getItems().filter((i) => i.type === "pdf-page" && !i.blank);
 
     if (pdfPages.length === 0) {
       this._removeAllLayers();
@@ -103,6 +104,9 @@ export class PdfTextLayerManager {
       if (!this.activeLayers.has(pageId)) {
         this._scheduleLayerCreation(pageId, item);
       } else {
+        // The item as the media list holds it now: a media save or a take-in
+        // replaces the items with copies, and a page operation moves those
+        this.activeLayers.get(pageId).item = item;
         this._updateLayerPosition(pageId);
       }
     }

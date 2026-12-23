@@ -29,7 +29,7 @@ export function sanitizeNoteHtml(html) {
 
 /**
  * Sanitize HTML pasted into the text editor: as note HTML, and without images
- * (text boxes DESIGN §12.3). A web page's <img> would load a remote image (a
+ * (text_boxes_design.md §10.3). A web page's <img> would load a remote image (a
  * tracker, blocked by the Nextcloud CSP); pasted pictures become page images
  * instead, and images inside pasted HTML are dropped.
  * @param {string} html - Untrusted clipboard HTML

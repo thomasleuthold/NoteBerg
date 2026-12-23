@@ -448,7 +448,7 @@ Only needed if you deleted `gen/android` and re-ran `tauri android init` (e.g. a
 - [ ] Add `keystoreProperties` block to `build.gradle.kts`
 - [ ] Add `signingConfigs` block to `build.gradle.kts`
 - [ ] Add `signingConfig = signingConfigs.getByName("release")` to release build type
-- [ ] Recreate `PdfSavePlugin.kt`
+- [ ] Restore the custom Kotlin files in `app/src/main/java/eu/noteberg/app/` from git: `MainActivity.kt`, `AudioDsp.kt`, `AudioRecorderEngine.kt`, `AudioRecorderPlugin.kt`, `BackupFilePlugin.kt`, `DeviceKeyPlugin.kt`, `PdfSavePlugin.kt`, `ReviewPlugin.kt`, `StatusBarPlugin.kt`
 - [ ] Commit the regenerated `gen/android` folder
 
 ## File Sizes

@@ -25,7 +25,9 @@
  * Merging never makes a stamp, so whoever merges gets the same result.
  */
 
+import { normalizeContentBoxes } from "./boxShifts.js";
 import { stampDevice } from "./hlc.js";
+import { EPSILON, shiftFor } from "./shiftTransform.js";
 import { mergeContent } from "./textMerge.js";
 
 /** How each kind of element is stored, and what its deletions record. */
@@ -38,7 +40,8 @@ export const ELEMENT_KINDS = {
 };
 
 /** Fields that take the value with the larger stamp. */
-export const SCALAR_FIELDS = ["title", "background", "penPresets", "pdfSource"];
+// pageFormat: the page format of a note without a PDF (pdf_pages_design.md §8)
+export const SCALAR_FIELDS = ["title", "background", "penPresets", "pdfSource", "pageFormat"];
 
 /** Set on media items while a note is open (rendered PDF pages); never stored. */
 const RUNTIME_MEDIA_FIELDS = [
@@ -82,6 +85,9 @@ function hasSeen(item, shift) {
   const device = stampDevice(shift.v);
   return compareStamps(item.seen?.[device], shift.v) >= 0;
 }
+
+/** An element's position, to break a tie between two copies of one edit. */
+const positionKey = (item) => JSON.stringify([item.y ?? null, item.x ?? null]);
 
 /** Which of two `seen` records knows more: more devices, then larger stamps. */
 function compareSeen(a = {}, b = {}) {
@@ -172,7 +178,11 @@ export function mergeElements(kind, a, b, { aIsNewer, tombstones = {} }) {
         fromNewer && (kind !== "tasks" || (item.modified || 0) >= (current.item.modified || 0));
     } else if (order === 0) {
       // The same edit; one copy may have checked more shifts already (normalize)
-      takeThis = compareSeen(item.seen, current.item.seen) > 0;
+      const bySeen = compareSeen(item.seen, current.item.seen);
+      // Still a tie: the copies differ at most by rounding (a position worked
+      // back from shifts another version applied). Decided by the position, so
+      // whichever side comes first, everyone keeps the same copy
+      takeThis = bySeen > 0 || (bySeen === 0 && positionKey(item) < positionKey(current.item));
     }
     // Same position as before: the older side's order, updated in place
     if (takeThis) chosen.set(key, { ...current, item });
@@ -203,8 +213,19 @@ export function mergeElements(kind, a, b, { aIsNewer, tombstones = {} }) {
       return byTime !== 0 ? byTime : String(keyOf(x.item)) < String(keyOf(y.item)) ? -1 : 1;
     });
   } else if (kind === "media") {
-    // Stacking order: the `z` key, then id (items from before `z`: their position)
+    // Stacking order: PDF pages first, in document order (the background; they
+    // do not overlap and take no `z`), then the `z` key, then id (items from
+    // before `z`: their position)
+    const isPage = (entry) => entry.item.type === "pdf-page";
     alive.sort((x, y) => {
+      if (isPage(x) !== isPage(y)) return isPage(x) ? -1 : 1;
+      // Pages in document order (by position, then id): a pure function of the
+      // merged items, so the order is the same whichever way round they merged
+      if (isPage(x)) {
+        const byY = (x.item.y ?? 0) - (y.item.y ?? 0);
+        if (byY !== 0) return byY;
+        return String(x.item.id) < String(y.item.id) ? -1 : 1;
+      }
       const byZ = (x.item.z ?? x.index) - (y.item.z ?? y.index);
       return byZ !== 0 ? byZ : String(x.item.id) < String(y.item.id) ? -1 : 1;
     });
@@ -216,13 +237,27 @@ export function mergeElements(kind, a, b, { aIsNewer, tombstones = {} }) {
   };
 }
 
+/**
+ * The last part of a version that says the element was placed by a merge that
+ * moves shifts through each other (normalize): an older client's merge leaves
+ * it alone, as it leaves alone a version naming a shift it does not hold.
+ */
+const PLACED = "=";
+
 /** A position moved by `delta`; rounded so that undoing and redoing a move lands on the same number. */
 const shifted = (y, delta) => Math.round((y + delta) * 1e6) / 1e6;
 
 /**
  * Replay recorded shifts on elements that had not seen them (§10.7 D): an
  * element whose top edge (a media item's `y`) is below a shift's line moves by
- * its delta. PDF pages never move.
+ * its delta. A PDF page follows the shifts of page operations (`pages`, never
+ * an insert space's) when its top is on the line or below it: the page an
+ * insert goes before, the page after a removed one (pdf_pages_design.md §9, R8:
+ * pages and their content follow the same shifts).
+ *
+ * A shift recorded on another device without seeing a shift this element's
+ * position already includes is measured in another note: its line (and a
+ * removal's range) is first moved through those (shiftTransform.js).
  *
  * The result depends only on the element's own edit and the set of shifts, never
  * on the order in which shifts reached it, so merges of three or more versions
@@ -250,26 +285,102 @@ export function normalize(kind, items, shifts) {
   };
   const move = (y, delta) =>
     kind === "strokes" ? y.map((value) => shifted(value, delta)) : shifted(y, delta);
+  // An undo records the shift it reverses (`undoes`, pdf_pages_design.md §9 R3).
+  // Replaying the undo by its own line is not the inverse when the two lines
+  // differ (a removed page's line is its end, the undo's line its start): an
+  // element that had not seen the undone shift moves back by exactly what that
+  // shift moved it, and not at all if it did not move it.
+  const undone = (shift) => (shift.undoes ? (byStamp.get(shift.undoes) ?? null) : null);
+  // Shifts as they apply, by what the element's edit had seen (effectOf below)
+  const effectsByFrame = new Map();
 
   return items.map((item) => {
-    if (kind === "media" && item.type === "pdf-page") return item;
+    const isPage = kind === "media" && item.type === "pdf-page";
     if (kind === "strokes" ? list(item.y).length === 0 : typeof item.y !== "number") return item;
-    const [edit, ...applied] = typeof item.v === "string" ? item.v.split("+") : [undefined];
+    const [edit, ...tokens] = typeof item.v === "string" ? item.v.split("+") : [undefined];
+    // PLACED: this merge has placed the element (below); not a shift
+    const shiftTokens = tokens.filter((token) => token !== PLACED);
+    // Each applied shift, and the delta it was applied with when that is not
+    // what the shift alone gives (`<stamp>~<delta>`): a moved line depends on
+    // the shifts known at the time, so it is written down, not worked out again
+    const applied = shiftTokens.map((token) => token.split("~")[0]);
+    const recorded = new Map();
+    for (const token of shiftTokens) {
+      const [stamp, delta] = token.split("~");
+      if (delta !== undefined) recorded.set(stamp, Number(delta));
+    }
     // A shift this version names but the note does not hold: left as it is
     if (applied.some((stamp) => !byStamp.has(stamp))) return item;
+    const appliedSet = new Set(applied);
+    // What the edit had seen (a shift listed as applied was not)
+    const seenByEdit = (shift) => !appliedSet.has(shift.v) && hasSeen(item, shift);
+    // What recovering the base would take a token without a delta to mean
+    const plainDelta = (shift, applied) => {
+      const target = undone(shift);
+      return target && applied.has(target.v) ? -target.delta : shift.delta;
+    };
 
+    // Back to the element as edited: the applied shifts undone, newest first
     let y = item.y;
-    for (const stamp of applied) y = move(y, -byStamp.get(stamp).delta);
-    const done = new Set(applied);
-    const nowApplied = [];
-    for (const shift of shifts) {
-      if (!done.has(shift.v) && hasSeen(item, shift)) continue;
-      if (!(topOf(y) > shift.y)) continue;
-      y = move(y, shift.delta);
-      nowApplied.push(shift.v);
+    for (let i = applied.length - 1; i >= 0; i--) {
+      const shift = byStamp.get(applied[i]);
+      y = move(y, -(recorded.get(shift.v) ?? plainDelta(shift, appliedSet)));
     }
-    if (nowApplied.join("+") === applied.join("+")) return item;
-    const v = nowApplied.length > 0 ? `${edit ?? ""}+${nowApplied.join("+")}` : edit;
+    // A shift as it applies here: moved through what the position includes when
+    // it comes (the edit's shifts, and every other shift before it). The same
+    // for every element whose edit saw the same shifts: worked out once
+    const frameKey = `${JSON.stringify(item.seen ?? null)}|${applied.join(",")}`;
+    let effects = effectsByFrame.get(frameKey);
+    if (!effects) {
+      effects = new Map();
+      effectsByFrame.set(frameKey, effects);
+    }
+    const effectOf = (shift) => {
+      let e = effects.get(shift.v);
+      if (!e) {
+        e = shiftFor(shift, shifts, (t) => seenByEdit(t) || compareStamps(t.v, shift.v) < 0);
+        effects.set(shift.v, e);
+      }
+      return e;
+    };
+    // Positions that differ only by rounding are the same place (EPSILON)
+    const crosses = (top, line) => (isPage ? top >= line - EPSILON : top > line + EPSILON);
+    const nowApplied = [];
+    const nowDelta = new Map();
+    for (const shift of shifts) {
+      if (seenByEdit(shift)) continue;
+      // Insert space moves the content, never the pages
+      if (isPage && !shift.pages) continue;
+      const target = undone(shift);
+      let delta;
+      if (target && !seenByEdit(target)) {
+        delta = nowDelta.has(target.v) ? -nowDelta.get(target.v) : 0;
+      } else {
+        const e = effectOf(shift);
+        delta = crosses(topOf(y), e.y) ? e.delta : 0;
+      }
+      if (delta === 0) continue;
+      y = move(y, delta);
+      nowApplied.push(shift.v);
+      nowDelta.set(shift.v, delta);
+    }
+    const nowSet = new Set(nowApplied);
+    const nowTokens = nowApplied.map((stamp) => {
+      const delta = nowDelta.get(stamp);
+      return delta === plainDelta(byStamp.get(stamp), nowSet)
+        ? stamp
+        : `${stamp}~${Math.round(delta * 1e6) / 1e6}`;
+    });
+    // Shifts it had not seen are decided here, moved through the others: a
+    // client before that would replay them raw and write the element back,
+    // and the two would undo each other at every sync. Its merge leaves alone
+    // an element whose version names what it does not know: PLACED says so
+    if (kind !== "media" || !isPage) {
+      const decided = shifts.some((shift) => !seenByEdit(shift));
+      if (decided) nowTokens.push(PLACED);
+    }
+    if (nowTokens.join("+") === tokens.join("+")) return item;
+    const v = nowTokens.length > 0 ? `${edit ?? ""}+${nowTokens.join("+")}` : edit;
     const out = { ...item, y };
     if (v === undefined || v === "") delete out.v;
     else out.v = v;
@@ -366,6 +477,22 @@ export function storedMedia(items) {
 }
 
 /**
+ * Media with its PDF pages first in document order (by position, then id),
+ * the rest as they were: normalize moves pages, so the order mergeElements
+ * gave them can be out of date.
+ */
+function pagesInDocumentOrder(items) {
+  const pages = items.filter((item) => item.type === "pdf-page");
+  if (pages.length < 2) return items;
+  pages.sort((x, y) => {
+    const byY = (x.y ?? 0) - (y.y ?? 0);
+    if (byY !== 0) return byY;
+    return String(x.id) < String(y.id) ? -1 : 1;
+  });
+  return [...pages, ...items.filter((item) => item.type !== "pdf-page")];
+}
+
+/**
  * Merge the elements, shifts, scalar fields and recognition of two note
  * versions. Text is left to the caller (mergeNotes, or the editor's LiveText).
  */
@@ -384,6 +511,8 @@ export function mergeNoteParts(a, b) {
     );
     parts[field] =
       kind === "strokes" || kind === "media" ? normalize(kind, merged.items, shifts) : merged.items;
+    // Pages moved by the shifts: back in document order (they lead the list)
+    if (kind === "media") parts[field] = pagesInDocumentOrder(parts[field]);
     parts[deleted] = merged.deleted;
   }
   const { values, fieldVersions } = mergeScalars(a, b, aIsNewer);
@@ -439,7 +568,8 @@ export function attemptMerge(local, remote, opts = {}) {
     created: local.created, // Keep original creation timestamp
 
     ...parts,
-    content: mergeNoteText(local, remote, opts),
+    // Boxes follow the merged shifts as strokes do (pdf_pages_design.md D11)
+    content: normalizeContentBoxes(mergeNoteText(local, remote, opts), parts.shifts),
     // Merge tags by taking the union of both sets.
     tags: [...new Set([...list(local.tags), ...list(remote.tags)])],
     deleted: local.deleted || remote.deleted, // If deleted on either side, it's deleted

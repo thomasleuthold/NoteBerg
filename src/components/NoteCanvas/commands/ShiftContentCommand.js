@@ -74,14 +74,15 @@ export class ShiftContentCommand {
    * line but is deliberately left in place (an undo moves back only what the
    * insert moved, not what was drawn into the gap since) is stamped too: the
    * merge would move it otherwise.
-   * @returns {{recorded: boolean, touchedMedia: boolean}} whether a shift was
-   *   recorded, and whether media left in place was stamped (it needs a save)
+   * @returns {{recorded: boolean, touchedMedia: boolean, touchedBoxes: boolean}}
+   *   whether a shift was recorded, and whether media or text boxes left in
+   *   place were stamped (they need a save)
    * @private
    */
   _recordShift(noteCanvas, yDelta) {
     const { versions, noteData } = noteCanvas;
     if (!versions || this.startY === undefined || !noteData) {
-      return { recorded: false, touchedMedia: false };
+      return { recorded: false, touchedMedia: false, touchedBoxes: false };
     }
     const strokeIds = new Set(this.strokeIds);
     for (const stroke of noteData.strokes ?? []) {
@@ -97,8 +98,17 @@ export class ShiftContentCommand {
         touchedMedia = true;
       }
     }
+    // Boxes too: one written into the gap would otherwise follow this shift
+    // when the merge or the next open replays it (pdf_pages_design.md D11)
+    const boxIds = new Set(this.boxIds);
+    let touchedBoxes = false;
+    for (const id of noteCanvas.textEditorLayer?.boxIdsBelow?.(this.startY) ?? []) {
+      if (boxIds.has(id) || !versions.touchBox) continue;
+      versions.touchBox(id);
+      touchedBoxes = true;
+    }
     versions.recordShift(noteData, { y: this.startY, delta: yDelta });
-    return { recorded: true, touchedMedia };
+    return { recorded: true, touchedMedia, touchedBoxes };
   }
 
   /**
@@ -106,7 +116,7 @@ export class ShiftContentCommand {
    * @private
    */
   _shift(noteCanvas, yDelta) {
-    const { recorded, touchedMedia } = this._recordShift(noteCanvas, yDelta);
+    const { recorded, touchedMedia, touchedBoxes } = this._recordShift(noteCanvas, yDelta);
     this._shiftRecognitionBands(noteCanvas, yDelta);
 
     // Shift strokes
@@ -125,7 +135,13 @@ export class ShiftContentCommand {
     }
 
     // Shift text boxes (their geometry is part of the text, saved with it)
-    if (this.boxIds.length > 0) noteCanvas.textEditorLayer?.moveBoxes(this.boxIds, yDelta);
+    const layer = noteCanvas.textEditorLayer;
+    if (this.boxIds.length > 0) layer?.moveBoxes(this.boxIds, yDelta);
+    // Boxes left in place were stamped: the text is saved for them (moveBoxes
+    // saves it when it moved any)
+    if (touchedBoxes && this.boxIds.length === 0 && layer?.getContent) {
+      noteCanvas._onTextContentChange?.(layer.getContent(), { skipTaskCleanup: true });
+    }
 
     // Re-build spatial index and redraw
     noteCanvas.spatialIndex.build(noteCanvas.noteData.strokes);

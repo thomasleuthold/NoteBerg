@@ -5,7 +5,6 @@
 
 import { t } from "../i18n/index.js";
 import { getCardSize } from "../modules/displayPrefs.js";
-import { extractPdfText } from "../modules/pdfManager.js";
 import { navigateTo } from "../modules/router.js";
 import { isSharingAvailable } from "../modules/sharing/availability.js";
 import { getInvitations } from "../modules/sharing/invitations.js";
@@ -56,11 +55,11 @@ import {
   sortTasks,
   TASK_STATUS,
 } from "../modules/taskManager.js";
-import { searchableText } from "../modules/textBoxes.js";
 // getAllNotes / getNotesByNotebook / getQuickNotes now return lightweight index entries
 // (no strokes, no content, no recognition). Use getNote(id) when full content is needed.
 import { bindGuardedClick } from "../utils/asyncAction.js";
 import { escapeHtml } from "../utils/escapeHtml.js";
+import { formatDate } from "../utils/formatDate.js";
 import { getIcon } from "../utils/icons.js";
 import {
   drawStroke,
@@ -78,6 +77,7 @@ import {
   showMoveCopyDialog,
 } from "./modals.js";
 import { renderNotebookCard } from "./notebookCard.js";
+import { renderSearchTab } from "./searchTab.js";
 import { showShareDialog } from "./shareDialog.js";
 import {
   attachInvitationActions,
@@ -94,12 +94,6 @@ let forceStrokeRender = false;
 
 /** Lookup map for task strokes, keyed by task ID. Populated during renderMarkersTab. */
 let taskStrokesMap = new Map();
-
-// Search state persistence
-const searchState = {
-  query: "",
-  results: [],
-};
 
 // Module state for active tab
 let currentActiveTab = "notes";
@@ -364,28 +358,6 @@ async function renderNotebookContents(container, notebookId, myToken) {
     if (myToken !== renderToken) return;
     renderNotePreviews(container, notes);
   });
-}
-
-async function renderSearchTab(container, myToken) {
-  if (myToken !== renderToken) return;
-  const closeIcon = `<svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
-
-  container.innerHTML = `
-    <div class="overview-search">
-      <div class="overview-search-row">
-        <div class="overview-search-field">
-          <input type="text" id="search-input" class="overview-search-input" placeholder="${t("overview.search.placeholder")}">
-          <button id="search-clear-btn" class="overview-search-clear" type="button" title="${t("overview.search.clearTitle")}">
-            ${closeIcon}
-          </button>
-        </div>
-        <button id="search-btn" class="btn-primary">${t("overview.search.button")}</button>
-      </div>
-      <div id="search-results" class="overview-search-results"></div>
-    </div>
-  `;
-
-  attachSearchListeners(container);
 }
 
 /** Number of notes fetched/decoded per batch while progressively building the markers tab. */
@@ -762,7 +734,7 @@ async function renderActiveTab(container, notebookId) {
         await renderNotesList(container, myToken);
       }
     } else if (currentActiveTab === "search") {
-      await renderSearchTab(container, myToken);
+      renderSearchTab(container);
     } else if (currentActiveTab === "markers") {
       await renderMarkersTab(container, myToken);
     } else if (currentActiveTab === "recyclebin") {
@@ -925,223 +897,6 @@ function attachNotesListListeners(container) {
     newQuickNoteBtn.addEventListener("click", () => {
       window.dispatchEvent(new CustomEvent("createquicknote"));
     });
-  }
-}
-
-/**
- * Search all notes' typed content, recognized handwriting, and extracted PDF
- * text for a query (supports `*`/`?` wildcards). Extracted from the overview
- * search UI's inline handler so both the UI and the MCP bridge (mcpBridge.js's
- * search_notes tool) share one implementation instead of duplicating it.
- * @param {string} rawQuery
- * @returns {Promise<Array<{note: object, contentMatch: boolean, recognitionMatch: boolean, pdfMatch: boolean}>>}
- */
-export async function searchAllNotes(rawQuery) {
-  // Title search uses index only (fast). Content/recognition/PDF search needs full notes.
-  const notebooks = await getAllNotebooks();
-  const quickNoteIndexes = await getQuickNotes();
-  const notebookNoteIndexes = await Promise.all(notebooks.map((nb) => getNotesByNotebook(nb.id)));
-  const allIndexes = [...quickNoteIndexes, ...notebookNoteIndexes.flat()];
-
-  // Load full notes for content/recognition/PDF search
-  const fullNotes = await Promise.all(allIndexes.map((idx) => getNote(idx.id)));
-  const allNotes = fullNotes.filter(Boolean);
-
-  // Extract PDF text for notes that have PDF pages
-  const pdfTextByNote = new Map();
-  const notesWithPdfs = allNotes.filter((note) => {
-    return note.media?.some((m) => m.type === "pdf-page");
-  });
-  await Promise.all(
-    notesWithPdfs.map(async (note) => {
-      const fileIds = [
-        ...new Set(note.media.filter((m) => m.type === "pdf-page").map((m) => m.fileId)),
-      ];
-      const texts = await Promise.all(fileIds.map((fid) => extractPdfText(fid)));
-      pdfTextByNote.set(note.id, texts.join("\n"));
-    }),
-  );
-
-  const results = [];
-  for (const note of allNotes) {
-    // The text, not the markup: a box's position or a class name is no match
-    const contentMatch = globQueryMatches(rawQuery, searchableText(note.content || ""));
-    const recognitionMatch = globQueryMatches(rawQuery, note.recognition?.fullText || "");
-    const pdfMatch = globQueryMatches(rawQuery, pdfTextByNote.get(note.id) || "");
-    if (contentMatch || recognitionMatch || pdfMatch) {
-      results.push({ note, contentMatch, recognitionMatch, pdfMatch });
-    }
-  }
-  return results;
-}
-
-/**
- * Case-insensitive glob match ("*" = any run of characters incl. none, "?" =
- * exactly one character, anything else literal), unanchored — true if the
- * pattern matches anywhere in `text`, mirroring the previous implementation
- * (a regex .test() with no ^/$ anchors and "*"/"?" mapped to ".*"/".").
- *
- * Implemented as a linear two-pointer scan (the standard non-recursive
- * wildcard-matching algorithm), NOT a regex — a regex built by translating
- * "*" to ".*" is catastrophic-backtracking: measured empirically, a 3-
- * wildcard query against 800 characters of non-matching content took 41
- * SECONDS (single-threaded JS, so this froze the whole app, not just
- * search), and 2 wildcards were already badly non-linear (2000 chars: 3.2s;
- * 4000 chars: 24s). A wildcard-count cap doesn't fix this — 2 adjacent
- * wildcards are already enough for exponential blowup, so a cap tight enough
- * to be safe (1 wildcard) still isn't linear and defeats normal glob usage.
- * This scan is provably O(pattern length * text length) with no
- * backtracking regardless of wildcard count or position — confirmed
- * empirically: 50 wildcards against 500,000 characters resolves in ~11ms.
- *
- * Reachable with an attacker/LLM-controlled query via MCP's search_notes
- * tool (mcpBridge.js), not just a person typing into the search box, so
- * safety can't depend on "no one would type that".
- */
-function globQueryMatches(rawQuery, text) {
-  const haystack = text.toLowerCase();
-
-  // A query of several words matches when *every* word appears somewhere in the
-  // text, in any order — not only when they happen to be adjacent.
-  //
-  // The single-substring behaviour this replaces was a poor fit for recognized
-  // handwriting in particular: `fullText` is assembled by joining per-word
-  // transcriptions, so word order and spacing reflect what the recognizer
-  // emitted rather than how the user remembers the sentence. Searching "goal
-  // add" for a note reading "The goal is to add..." found nothing, which reads
-  // as recognition having failed when it had actually worked.
-  //
-  // A quoted query keeps the old exact-phrase behaviour for when adjacency is
-  // what the user means.
-  const query = rawQuery.trim().toLowerCase();
-  if (!query) return true;
-
-  const quoted = query.length >= 2 && query.startsWith('"') && query.endsWith('"');
-  const terms = quoted ? [query.slice(1, -1)] : query.split(/\s+/).filter(Boolean);
-
-  return terms.every((term) => matchesAnywhere(term, haystack));
-}
-
-/**
- * Whether one term (possibly containing "*"/"?") occurs anywhere in `haystack`.
- *
- * @param {string} term - already lowercase
- * @param {string} haystack - already lowercase
- * @returns {boolean}
- */
-function matchesAnywhere(term, haystack) {
-  // Pad with "*" on whichever side lacks one, turning the anchored scan below
-  // into an unanchored "find anywhere" match without changing its algorithm.
-  const withLeadingStar = term.startsWith("*") ? term : `*${term}`;
-  const pattern = withLeadingStar.endsWith("*") ? withLeadingStar : `${withLeadingStar}*`;
-
-  return wildcardMatch(pattern, haystack);
-}
-
-/** Anchored glob match: pattern must account for the entire `text`. `pattern` is assumed lowercase and to already contain any "*"/"?" wildcards. */
-function wildcardMatch(pattern, text) {
-  let patternIndex = 0;
-  let textIndex = 0;
-  let starIndex = -1; // last "*" seen in pattern, or -1 if none yet
-  let starMatchIndex = 0; // how much of text the last "*" has tentatively consumed
-
-  while (textIndex < text.length) {
-    if (
-      patternIndex < pattern.length &&
-      (pattern[patternIndex] === "?" || pattern[patternIndex] === text[textIndex])
-    ) {
-      patternIndex++;
-      textIndex++;
-    } else if (patternIndex < pattern.length && pattern[patternIndex] === "*") {
-      starIndex = patternIndex;
-      starMatchIndex = textIndex;
-      patternIndex++;
-    } else if (starIndex !== -1) {
-      // Mismatch after a "*": let the "*" absorb one more character and retry.
-      patternIndex = starIndex + 1;
-      starMatchIndex++;
-      textIndex = starMatchIndex;
-    } else {
-      return false;
-    }
-  }
-
-  // Any trailing "*"s in the pattern match the empty remainder.
-  while (patternIndex < pattern.length && pattern[patternIndex] === "*") patternIndex++;
-  return patternIndex === pattern.length;
-}
-
-function attachSearchListeners(container) {
-  const searchInput = container.querySelector("#search-input");
-  const searchBtn = container.querySelector("#search-btn");
-  const searchClearBtn = container.querySelector("#search-clear-btn");
-  const searchResults = container.querySelector("#search-results");
-
-  if (searchInput && searchBtn && searchResults) {
-    const updateClearBtn = () => {
-      if (searchClearBtn) {
-        searchClearBtn.style.display = searchInput.value.length > 0 ? "flex" : "none";
-      }
-    };
-
-    const performSearch = async () => {
-      const rawQuery = searchInput.value.trim();
-      searchState.query = rawQuery;
-
-      if (!rawQuery) {
-        searchResults.style.display = "none";
-        searchState.results = [];
-        updateClearBtn();
-        return;
-      }
-
-      updateClearBtn();
-      searchResults.style.display = "block";
-      showLoadingIndicator(searchResults, {
-        label: t("overview.search.searching"),
-        block: true,
-      });
-
-      try {
-        const results = await searchAllNotes(rawQuery);
-        searchState.results = results;
-        renderSearchResultsList(searchResults, results);
-      } catch (error) {
-        console.error("Search error:", error);
-        searchResults.innerHTML = '<div class="search-error">Error performing search</div>';
-      }
-    };
-
-    searchBtn.addEventListener("click", performSearch);
-    searchInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") performSearch();
-    });
-    searchInput.addEventListener("input", updateClearBtn);
-
-    if (searchClearBtn) {
-      searchClearBtn.addEventListener("click", () => {
-        searchInput.value = "";
-        searchState.query = "";
-        searchState.results = [];
-        searchResults.style.display = "none";
-        updateClearBtn();
-        searchInput.focus();
-      });
-    }
-
-    // Restore state
-    if (searchState.query) {
-      searchInput.value = searchState.query;
-      updateClearBtn();
-      if (searchState.results) {
-        searchResults.style.display = "block";
-        renderSearchResultsList(searchResults, searchState.results);
-      }
-    }
-
-    // Focus the search field when the tab activates so the user can type
-    // immediately; ENTER then runs the search (harmless action).
-    setTimeout(() => searchInput.focus(), 100);
   }
 }
 
@@ -1381,43 +1136,6 @@ function showNotebookOptionsMenu(anchor, notebook, { canShare = false } = {}) {
   }, 0);
 }
 
-function renderSearchResultsList(container, results) {
-  if (results.length === 0) {
-    container.innerHTML = `<div class="search-status">${t("overview.search.noResults")}</div>`;
-    return;
-  }
-
-  container.innerHTML = results
-    .map(
-      ({ note, contentMatch, recognitionMatch, pdfMatch }) => `
-    <div class="search-result-item" data-note-id="${note.id}">
-      <div class="search-result-title">${escapeHtml(note.title || t("common.untitled"))}</div>
-      <div class="search-result-meta">
-        <span>${formatDate(note.modified)}</span>
-        <span class="search-result-sources">
-          ${contentMatch ? `<span title="${t("overview.search.foundInText")}">T</span>` : ""}
-          ${recognitionMatch ? `<span title="${t("overview.search.foundInHandwriting")}">✍</span>` : ""}
-          ${pdfMatch ? `<span title="${t("overview.search.foundInPdf")}">PDF</span>` : ""}
-        </span>
-      </div>
-    </div>
-  `,
-    )
-    .join("");
-
-  container.querySelectorAll(".search-result-item").forEach((item) => {
-    item.addEventListener("click", () => {
-      if (searchState.query) {
-        sessionStorage.setItem("noteberg_search_query", searchState.query);
-      }
-      navigateTo("notebook", {
-        noteId: item.dataset.noteId,
-        searchQuery: searchState.query,
-      });
-    });
-  });
-}
-
 function renderPreviewNoteCard(note, { showOptions = true } = {}) {
   // Index entries carry hasStrokes/hasContent flags — no need to load content for layout.
   const hasDrawings = note.hasStrokes ?? (note.strokes && note.strokes.length > 0);
@@ -1460,14 +1178,6 @@ function renderPreviewNoteCard(note, { showOptions = true } = {}) {
       </div>
     </div>
   `;
-}
-
-function formatDate(timestamp) {
-  return new Date(timestamp).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
 }
 
 /**

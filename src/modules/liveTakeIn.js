@@ -174,6 +174,8 @@ export function computeTakeIn(view, stored) {
       JSON.stringify(parts.media) !== JSON.stringify(view.media) ||
       parts.pdfSource !== view.pdfSource,
     backgroundChanged: parts.background !== view.background,
+    pageFormatChanged:
+      JSON.stringify(parts.pageFormat ?? null) !== JSON.stringify(view.pageFormat ?? null),
     tasksChanged: tasksAfter !== tasksBefore,
     tasksAhead: tasksAfter !== tasksOf(stored.tasks, stored.deletedTasks),
     recordingsChanged: JSON.stringify(parts.recordings) !== JSON.stringify(shownRecordings),
@@ -191,6 +193,7 @@ export function computeTakeIn(view, stored) {
       penPresets: parts.penPresets,
       pdfSource: parts.pdfSource,
       background: parts.background,
+      pageFormat: parts.pageFormat,
       title: parts.title,
       recognition: parts.recognition,
     },

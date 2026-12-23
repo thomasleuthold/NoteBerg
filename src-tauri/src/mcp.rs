@@ -10,7 +10,7 @@
 // client (Claude Desktop, etc.) can connect. Still one tool (`list_notebooks`).
 // See documentation/mcp_design.md and documentation/roadmap/mcp/PLAN.md.
 //
-// Windows-only for this slice (matches the recognition-sidecar precedent).
+// Desktop-only (Windows, Linux, macOS — excluded on mobile).
 //
 // Streamable HTTP scope deliberately kept minimal (spec permits all of this):
 //   - POST /mcp responses are always a single `application/json` body, never
@@ -88,6 +88,7 @@ const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const MCP_PORT: u16 = 8765;
 
 /// How long the HTTP handler waits for the webview to answer before giving up.
+/// mcpBridge.js's SEARCH_DEADLINE_MS must stay below it.
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Hard cap on how much of a POST body is read into memory. Inbound bodies are
@@ -552,7 +553,7 @@ fn tool_descriptors() -> Vec<Value> {
         }),
         json!({
             "name": "search_notes",
-            "description": "Search all notes' typed text, recognized handwriting, and extracted PDF text for a query. Supports '*' and '?' wildcards. Returns lightweight matches (id, title, notebookId, modified, which sources matched) — call get_note for full content. Looking for checkbox/to-do items specifically? Use get_task_markers instead — it returns structured checked/unchecked state, not just text matches.",
+            "description": "Search all notes' titles, typed text, recognized handwriting, and PDF text for a query. All words must appear, in any order; quote a phrase to match it exactly. Supports '*' and '?' wildcards. Returns {complete, results}: lightweight matches (id, title, notebookId, modified, which sources matched) — call get_note for full content. complete:false means large PDFs were still being read when the time was up: results may be missing, and calling again with the same query gets further. Looking for checkbox/to-do items specifically? Use get_task_markers instead — it returns structured checked/unchecked state, not just text matches.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

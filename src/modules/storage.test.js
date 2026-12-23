@@ -39,7 +39,6 @@ import {
   getStorageVersion,
   initStorage,
   isLocalEncryptionEnabled,
-  migrateNotesToEncrypted,
   moveNote,
   permanentlyDeleteNote,
   permanentlyDeleteNotebook,
@@ -47,6 +46,7 @@ import {
   purgeLocalData,
   purgeNote,
   purgeNotebook,
+  resetSyncState,
   restoreNote,
   restoreNotebook,
   saveFile,
@@ -90,6 +90,15 @@ function cloneRecord(record) {
   return cloned;
 }
 
+// IndexedDB rejects a key that is not a valid key (null, undefined) with a
+// DataError, where a Map would just answer undefined
+function validKey(id) {
+  if (id === null || id === undefined) {
+    return Promise.reject(new DOMException("No key or key range specified.", "DataError"));
+  }
+  return null;
+}
+
 vi.mock("idb", () => ({
   openDB: vi.fn(() => {
     // Per-transaction objectStore: writes go directly into stores
@@ -100,7 +109,7 @@ vi.mock("idb", () => ({
     }
     function makeTxStore(name) {
       return {
-        get: vi.fn((id) => Promise.resolve(stores[name]?.get(id) ?? null)),
+        get: vi.fn((id) => validKey(id) ?? Promise.resolve(stores[name]?.get(id) ?? null)),
         put: vi.fn((record) => {
           if (stores[name]) stores[name].set(record.id ?? record.key, cloneRecord(record));
           return Promise.resolve();
@@ -109,13 +118,17 @@ vi.mock("idb", () => ({
           stores[name]?.delete(id);
           return Promise.resolve();
         }),
+        getAll: vi.fn(() => Promise.resolve([...(stores[name]?.values() ?? [])])),
+        getAllKeys: vi.fn(() => Promise.resolve([...(stores[name]?.keys() ?? [])])),
         openCursor: vi.fn(() =>
           Promise.resolve(makeCursor([...(stores[name]?.values() ?? [])], 0)),
         ),
       };
     }
     return Promise.resolve({
-      get: vi.fn((storeName, id) => Promise.resolve(stores[storeName]?.get(id) ?? null)),
+      get: vi.fn(
+        (storeName, id) => validKey(id) ?? Promise.resolve(stores[storeName]?.get(id) ?? null),
+      ),
       put: vi.fn((storeName, record) => {
         if (stores[storeName]) stores[storeName].set(record.id ?? record.key, cloneRecord(record));
         return Promise.resolve();
@@ -416,6 +429,50 @@ describe("copyNote", () => {
     ]);
   });
 
+  it("copies every PDF file of a note with pages from several files, each once", async () => {
+    seedFile("pdf-1");
+    seedFile("pdf-2");
+    const page = (id, fileId, pageIndex) => ({ id, type: "pdf-page", fileId, pageIndex });
+    seedNote(
+      makeNote({
+        pdfSource: "pdf-1",
+        media: [page("p1", "pdf-1", 1), page("p2", "pdf-2", 1), page("p3", "pdf-1", 2)],
+      }),
+    );
+
+    const copied = await copyNote("note-1", "nb-b");
+
+    // Two originals and two copies
+    expect(stores.files.size).toBe(4);
+    const [a, b, c] = copied.media.map((m) => m.fileId);
+    expect(a).toBe(copied.pdfSource);
+    expect(c).toBe(a);
+    expect(b).not.toBe(a);
+    for (const id of [a, b]) {
+      expect(["pdf-1", "pdf-2"]).not.toContain(id);
+      expect(stores.files.has(id)).toBe(true);
+    }
+  });
+
+  it("copies a note with a blank page, which has no file", async () => {
+    seedFile("pdf-1");
+    seedNote(
+      makeNote({
+        pdfSource: "pdf-1",
+        media: [
+          { id: "p1", type: "pdf-page", fileId: "pdf-1", pageIndex: 1, y: 0 },
+          { id: "p2", type: "pdf-page", blank: true, fileId: null, pageIndex: null, y: 1000 },
+        ],
+      }),
+    );
+
+    const copied = await copyNote("note-1", "nb-b");
+
+    expect(copied.media[1]).toMatchObject({ id: "p2", blank: true, fileId: null });
+    expect(copied.media[0].fileId).toBe(copied.pdfSource);
+    expect(stores.files.size).toBe(2);
+  });
+
   it("copies all media item metadata onto the copy", async () => {
     seedNote(
       makeNote({
@@ -562,6 +619,138 @@ describe("updateNotebook", () => {
 
   it("throws when notebook does not exist", async () => {
     await expect(updateNotebook("ghost", { title: "X" })).rejects.toThrow("Notebook not found");
+  });
+});
+
+// ── resetSyncState ────────────────────────────────────────────────────────────
+
+describe("resetSyncState", () => {
+  it("makes every own note count as not yet uploaded, and forgets the etags of the old server", async () => {
+    seedNote(
+      makeNote({ id: "a", synced: true, lastSyncedEtag: "etag-a", modified: 1000, version: 4 }),
+    );
+    seedNote(makeNote({ id: "b", synced: true, lastSyncedEtag: "etag-b", deleted: true }));
+    seedNote(makeNote({ id: "c", synced: true, lastSyncedEtag: "etag-c", purged: true }));
+
+    await resetSyncState();
+
+    for (const id of ["a", "b", "c"]) {
+      expect(stores.notes.get(id).synced).toBe(false);
+      expect(stores.notes.get(id).lastSyncedEtag).toBeNull();
+    }
+  });
+
+  it("leaves what the user wrote alone: content, title, timestamps and version", async () => {
+    seedNote(makeNote({ id: "a", title: "Keep me", modified: 1234, version: 7 }));
+
+    await resetSyncState();
+
+    const note = stores.notes.get("a");
+    expect(note.title).toBe("Keep me");
+    expect(note.modified).toBe(1234);
+    expect(note.version).toBe(7);
+  });
+
+  // Review 2026-12-02, #4: a move made before the switch made the new server's
+  // first sync delete at, and write a move tombstone into, a notebook it never had
+  it("forgets a move not yet synced: on the new server the note never lived at its old place", async () => {
+    // moved locally after its last sync (still marked synced at the new place's etag),
+    // moved while never uploaded, and moved out of the quick notes (old place null)
+    seedNote(
+      makeNote({
+        id: "moved",
+        notebookId: "nb-2",
+        previousNotebookId: "nb-1",
+        synced: false,
+        lastSyncedEtag: "etag-m",
+      }),
+    );
+    seedNote(
+      makeNote({
+        id: "moved-new",
+        notebookId: "nb-2",
+        previousNotebookId: "nb-1",
+        synced: false,
+        lastSyncedEtag: null,
+      }),
+    );
+    seedNote(
+      makeNote({
+        id: "from-quick",
+        notebookId: "nb-2",
+        previousNotebookId: null,
+        synced: false,
+        lastSyncedEtag: null,
+      }),
+    );
+
+    await resetSyncState();
+
+    for (const id of ["moved", "moved-new", "from-quick"]) {
+      const note = stores.notes.get(id);
+      expect(note.previousNotebookId, id).toBeUndefined();
+      expect(note.notebookId, id).toBe("nb-2");
+      expect(note.synced, id).toBe(false);
+    }
+  });
+
+  it("does the same for notebooks", async () => {
+    seedNotebook(makeNotebook({ id: "nb-1", synced: true, lastSyncedEtag: "etag-nb" }));
+
+    await resetSyncState();
+
+    expect(stores.notebooks.get("nb-1").synced).toBe(false);
+    expect(stores.notebooks.get("nb-1").lastSyncedEtag).toBeNull();
+  });
+
+  it("does not touch a notebook shared by someone else, or the notes in it (they belong to Nextcloud)", async () => {
+    seedNotebook(
+      makeNotebook({ id: "nb-shared", origin: "shared", synced: true, lastSyncedEtag: "etag-s" }),
+    );
+    seedNote(
+      makeNote({
+        id: "in-shared",
+        notebookId: "nb-shared",
+        synced: true,
+        lastSyncedEtag: "etag-in",
+      }),
+    );
+    seedNote(makeNote({ id: "own", notebookId: null, synced: true, lastSyncedEtag: "etag-own" }));
+
+    await resetSyncState();
+
+    expect(stores.notebooks.get("nb-shared").synced).toBe(true);
+    expect(stores.notebooks.get("nb-shared").lastSyncedEtag).toBe("etag-s");
+    expect(stores.notes.get("in-shared").synced).toBe(true);
+    expect(stores.notes.get("in-shared").lastSyncedEtag).toBe("etag-in");
+    expect(stores.notes.get("own").synced).toBe(false);
+  });
+
+  it("can be run again without changing anything", async () => {
+    seedNote(makeNote({ id: "a" }));
+    await resetSyncState();
+    const once = structuredClone(stores.notes.get("a"));
+    await resetSyncState();
+    expect(stores.notes.get("a")).toEqual(once);
+  });
+
+  it("does nothing with nothing stored", async () => {
+    await expect(resetSyncState()).resolves.toBeUndefined();
+  });
+
+  it("drops merge baselines (noteBase) for own notes while keeping shared ones", async () => {
+    seedNotebook(makeNotebook({ id: "nb-shared", origin: "shared", synced: true }));
+    seedNote(makeNote({ id: "own", notebookId: null, synced: true, lastSyncedEtag: "e1" }));
+    seedNote(
+      makeNote({ id: "in-shared", notebookId: "nb-shared", synced: true, lastSyncedEtag: "e2" }),
+    );
+    stores.noteBase.set("own", { id: "own", content: "<p>old</p>", encrypted: false });
+    stores.noteBase.set("in-shared", { id: "in-shared", content: "<p>keep</p>", encrypted: false });
+
+    await resetSyncState();
+
+    expect(stores.noteBase.has("own")).toBe(false);
+    expect(stores.noteBase.has("in-shared")).toBe(true);
   });
 });
 
@@ -1114,15 +1303,15 @@ describe("getNote / getRawNote", () => {
     await expect(getNote("note-1")).rejects.toThrow(/locked/);
   });
 
-  it("throws when reading an encrypted note but local encryption is disabled", async () => {
+  it("still reads an encrypted note after local encryption was switched off", async () => {
+    // It stays encrypted until localEncryption.js has converted it
     stores.settings.set("encrypt_local_data", { key: "encrypt_local_data", value: true });
-    seedNote(makeNote({ id: "note-1", content: "secret" }));
-    await updateNote("note-1", { content: "secret payload" });
-
-    // Now disable local encryption setting entirely (e.g. user turned it off elsewhere)
+    seedNote(makeNote({ content: "secret" }));
+    await updateNote("note-1", { content: "secret" });
     stores.settings.delete("encrypt_local_data");
+    expect(stores.notes.get("note-1").encrypted).toBe(true);
 
-    await expect(getNote("note-1")).rejects.toThrow(/encryption is disabled/);
+    expect((await getNote("note-1")).content).toBe("secret");
   });
 });
 
@@ -1460,36 +1649,6 @@ describe("fixCorruptedNotes", () => {
 
     expect(result.fixed).toBe(0);
     expect(result.skipped).toBe(0);
-  });
-});
-
-// ── migrateNotesToEncrypted ───────────────────────────────────────────────────
-
-describe("migrateNotesToEncrypted", () => {
-  it("returns zeroed result when local encryption is disabled", async () => {
-    const result = await migrateNotesToEncrypted();
-    expect(result).toEqual({ migrated: 0, skipped: 0, failed: 0 });
-  });
-
-  it("throws when encryption is enabled but the app is locked", async () => {
-    stores.settings.set("encrypt_local_data", { key: "encrypt_local_data", value: true });
-    _appUnlocked = false;
-
-    await expect(migrateNotesToEncrypted()).rejects.toThrow(/locked/);
-  });
-
-  it("migrates unencrypted notes and skips already-encrypted ones", async () => {
-    stores.settings.set("encrypt_local_data", { key: "encrypt_local_data", value: true });
-    seedNote(makeNote({ id: "note-1", content: "needs encryption" }));
-    seedNote(makeNote({ id: "note-2", content: "already done" }));
-    stores.notes.set("note-2", { ...stores.notes.get("note-2"), encrypted: true });
-
-    const result = await migrateNotesToEncrypted();
-
-    expect(result.migrated).toBe(1);
-    expect(result.skipped).toBe(1);
-    expect(result.failed).toBe(0);
-    expect(stores.notes.get("note-1").encrypted).toBe(true);
   });
 });
 

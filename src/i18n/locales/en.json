@@ -55,6 +55,7 @@
       "placeholder": "Search notes...",
       "button": "Search",
       "searching": "Searching...",
+      "readingPdf": "Reading PDF {{pdf}} of {{pdfs}}, page {{page}} of {{pages}}",
       "noResults": "No notes found matching your search.",
       "clearTitle": "Clear search",
       "foundInText": "Found in text",
@@ -126,7 +127,9 @@
       "about": "About",
       "aiProvider": "AI Access",
       "backup": "Backup",
-      "tasks": "Tasks"
+      "tasks": "Tasks",
+      "syncProvider": "Sync Service",
+      "cloud": "{{service}} Sync"
     },
     "appearance": {
       "theme": "Theme",
@@ -159,7 +162,7 @@
     },
     "security": {
       "encryptLocal": "Encrypt Local Data",
-      "encryptLocalDesc": "Encrypt notes stored locally on this device"
+      "encryptLocalDesc": "Encrypts the contents of your notes on this device, including PDFs, images and recordings. Titles are not encrypted."
     },
     "sharing": {
       "descApp": "Share notebooks with other Nextcloud users and work on shared notebooks together. Turning it off hides notebooks shared with you in this browser; nothing is deleted.",
@@ -328,7 +331,7 @@
       "searchAllPlaceholder": "Search all models…"
     },
     "mcp": {
-      "windowsOnly": "The MCP server is only available in the Windows app.",
+      "desktopOnly": "The MCP server is only available in the desktop app.",
       "enableLabel": "Enable MCP server",
       "enableDesc": "Let AI assistants (e.g. Claude Desktop) read your notebooks and notes over a local, token-protected connection. Off by default.",
       "statusLabel": "Status",
@@ -402,7 +405,7 @@
       "resetPasswordDesc": "Clear master password and encryption keys. You'll need to set a new password.",
       "resetPasswordBtn": "Reset Master Password",
       "resetPasswordConfirmTitle": "Reset Master Password",
-      "resetPasswordConfirmMsg": "⚠️ This will clear your master password and encryption keys.<br><br>After reset, you'll need to set a new master password to use encryption.<br><br><strong>Note:</strong> Encrypted notes will remain encrypted and cannot be decrypted without the original password.",
+      "resetPasswordConfirmMsg": "⚠️ This will clear your master password and encryption keys.<br><br>After reset, you'll need to set a new master password to use encryption.<br><br><strong>Note:</strong> Your notes and files are decrypted first. If the app cannot read the current password from your system, they cannot be recovered.",
       "resetPasswordConfirmBtn": "Reset Password",
       "resetPasswordSuccessTitle": "Master Password Reset",
       "resetPasswordSuccessMsg": "✓ Master password has been cleared. You can now set a new password by enabling encryption.",
@@ -436,8 +439,8 @@
     },
     "encryption": {
       "enabledLocalTitle": "Encryption Enabled",
-      "enabledLocalMsg": "✓ Master password created and local data encryption enabled. New notes will be encrypted.",
-      "disabledLocalMsg": "Local data encryption disabled. Existing encrypted notes remain encrypted.",
+      "enabledLocalMsg": "✓ Local data encryption enabled. Existing notes and files are now being encrypted in the background.",
+      "disabledLocalMsg": "Local data encryption disabled. Encrypted notes and files are now being decrypted in the background.",
       "updatedTitle": "Encryption Setting Updated"
     },
     "help": {
@@ -451,6 +454,10 @@
       "intro": "Configure once, and every AI feature can use it.",
       "providerLabel": "Provider",
       "providerDesc": "Which AI service this device may reach",
+      "allowHttpLabel": "Allow plain HTTP endpoints",
+      "allowHttpDesc": "Permit endpoints reached over plain http, such as a model server on your local network. The connection is unencrypted, so anything on the path can read it. Off by default.",
+      "allowHttpOffStoredEndpoint": "Your saved endpoint uses plain http to a remote host and will be refused until you switch to https or turn this back on.",
+      "allowHttpSaveFailed": "Could not save this setting. Please try again.",
       "providerNone": "Not configured",
       "providerOpenAi": "OpenAI-compatible (LM Studio, Ollama, cloud APIs)",
       "providerReplicate": "Replicate",
@@ -484,6 +491,83 @@
       "enablePrioritiesDesc": "Allow setting priority levels on task markers",
       "defaultSort": "Default task sorting",
       "defaultSortDesc": "Initial sort order in the Markers overview tab"
+    },
+    "syncProvider": {
+      "label": "Sync with",
+      "desc": "Choose the service that syncs your notes. Only one is used at a time.",
+      "switchTitle": "Change sync service?",
+      "switchMsg": "Your notes will be synced with {{name}} from now on. The first sync uploads everything. Your data on the previous service stays where it is.",
+      "switchBtn": "Change",
+      "switchFailed": "Could not change the sync service",
+      "cloudLimits": "Notebook sharing and live sync of the open note are only available with Nextcloud."
+    },
+    "cloud": {
+      "connectLabel": "Connect to {{service}}",
+      "connectDesc": "Sign in with your {{company}} account. NoteBerg only gets access to its own folder in your {{service}}.",
+      "signIn": "Sign in with {{company}}",
+      "signInAgain": "Sign in again",
+      "reauthLabel": "Sign in again",
+      "reauthDesc": "Your sign-in has expired or was withdrawn. Sign in again to continue syncing.",
+      "cancel": "Cancel",
+      "waitingForBrowser": "Waiting for you to sign in in the browser…",
+      "signInCancelled": "Sign-in cancelled",
+      "connected": "Connected to {{service}}",
+      "setupLabel": "Protect your notes with a passphrase",
+      "setupDesc": "Your notes are encrypted on this device before they are sent to {{service}}. Choose a passphrase; you will enter it once on each device.",
+      "noRecovery": "There is no way to recover a forgotten passphrase, and without it your synced notes cannot be read.",
+      "passphraseLabel": "Passphrase",
+      "passphraseConfirmLabel": "Repeat passphrase",
+      "setupBtn": "Set passphrase",
+      "passphraseTooShort": "The passphrase needs at least {{min}} characters.",
+      "passphraseMismatch": "The two entries are different.",
+      "joinLabel": "Enter your passphrase",
+      "joinDesc": "The notes in this {{service}} folder are encrypted. Enter the passphrase you chose on your first device.",
+      "joinBtn": "Unlock",
+      "wrongPassphrase": "That is not the right passphrase.",
+      "blockedLabel": "This folder cannot be used",
+      "blockedDesc": "The NoteBerg folder in your {{service}} already holds data that was not encrypted by NoteBerg. Remove that folder in {{service}}, or sign out and use another account.",
+      "unknownLabel": "{{service}} could not be reached",
+      "unknownDesc": "NoteBerg could not check the folder. Check your connection and try again.",
+      "retry": "Try again",
+      "encryptedNote": "Your notes are encrypted before they leave this device.",
+      "syncNow": "Sync now",
+      "syncing": "Syncing…",
+      "syncComplete": "Done: {{uploaded}} uploaded, {{downloaded}} downloaded, {{conflicts}} conflicts",
+      "syncSkipped": "Sync skipped",
+      "syncFailed": "Sync failed: {{message}}",
+      "testBtn": "Test connection",
+      "testing": "Testing…",
+      "testOk": "Connected as {{email}}",
+      "step": {
+        "signin": "Sign-in",
+        "reach": "Connection to {{service}}",
+        "folder": "App folder",
+        "encryption": "Passphrase"
+      },
+      "signOut": "Sign out",
+      "signOutConfirm": "Sign out of {{service}} on this device? Your notes stay on this device and in {{service}}. If they are encrypted, you will need your passphrase to connect again.",
+      "chooseLabel": "Encrypt your notes in {{service}}?",
+      "chooseDesc": "Choose how your notes are stored in {{service}}. You decide once, for all your devices.",
+      "optEncrypt": "Encrypt my notes (recommended)",
+      "optEncryptDesc": "Notes are encrypted on this device before they are sent, so {{company}} cannot read them. You enter a passphrase once on each device; a forgotten passphrase cannot be recovered.",
+      "optPlain": "Do not encrypt",
+      "optPlainDesc": "Notes are stored in {{service}} as they are. There is no passphrase to remember, and the files can be read in {{service}}.",
+      "plainWarning": "{{company}} can read everything you sync, from all your devices. This cannot be changed later without deleting the NoteBerg folder in {{service}} and syncing again.",
+      "setupPlainBtn": "Sync without encryption",
+      "joinPlainLabel": "This folder is not encrypted",
+      "joinPlainDesc": "The NoteBerg folder in your {{service}} was set up without encryption on your first device. This device follows that choice and stores notes in {{service}} as they are.",
+      "joinPlainBtn": "Continue without encryption",
+      "plainNote": "Your notes are stored in {{service}} without encryption.",
+      "scopeMissing": "{{service}} access was not granted. Sign in again and tick the permission that lets NoteBerg use its own storage.",
+      "notConfigured": "This build of NoteBerg cannot sign in to {{service}}: a setting that the build needs is missing."
+    },
+    "onedrive": {
+      "advanced": "Advanced: use your own app registration",
+      "advancedDesc": "For organisations that need their own Microsoft app registration. Leave empty to use NoteBerg's. All devices must use the same one.",
+      "clientIdLabel": "Application (client) ID",
+      "authorityLabel": "Tenant (ID or domain)",
+      "saveConfig": "Save",
+      "configSaved": "Saved. It applies to the next sign-in."
     }
   },
   "modals": {
@@ -561,8 +645,8 @@
       "titleMigration": "🔒 Secure Your Data",
       "titleNew": "🔒 Create Master Password",
       "migrationHeading": "We're upgrading your security!",
-      "migrationDesc": "To protect your data with encryption, please create a master password. Your existing data will be encrypted automatically.",
-      "description": "Your master password encrypts all your data. Choose a strong password you'll remember.",
+      "migrationDesc": "To encrypt the contents of your notes, please create a master password. Existing notes and files will be encrypted automatically. Titles are not encrypted.",
+      "description": "Your master password encrypts the contents of your notes, including PDFs, images and recordings. Titles are not encrypted. Choose a strong password you'll remember.",
       "passwordLabel": "Master Password",
       "passwordPlaceholder": "Enter master password",
       "confirmLabel": "Confirm Password",
@@ -721,6 +805,7 @@
     "media": {
       "select": "Select",
       "crop": "Crop",
+      "fitToPage": "Fit to Page",
       "sendToFront": "Send to Front",
       "sendToBack": "Send to Back",
       "delete": "Delete"
@@ -742,8 +827,6 @@
     },
     "pdf": {
       "delete": "Delete PDF",
-      "deleteConfirmTitle": "Delete PDF",
-      "deleteConfirmMsg": "Are you sure you want to remove the PDF document? This will remove all pages.",
       "exportError": "PDF Export Failed",
       "importError": "PDF Import Failed",
       "exportProgressTitle": "Exporting PDF",
@@ -799,6 +882,50 @@
       "resize": "Drag to change the width",
       "toolbarHint": "Tap into a text, or on the page to start one",
       "options": "Text box options"
+    },
+    "pages": {
+      "buttonTitle": "Pages",
+      "menuDeletePage": "Delete this page",
+      "menuInsertBlank": "Insert blank page after this page",
+      "menuAddFromPdf": "Add pages from PDF after this page",
+      "menuPages": "Pages...",
+      "dialogTitle": "Pages",
+      "deleteSelected": "Delete",
+      "addFromPdf": "From PDF...",
+      "addBlank": "Blank page...",
+      "targetLabel": "Insert at",
+      "targetStart": "Start",
+      "targetEnd": "End",
+      "targetAfter": "After page {{n}}",
+      "selectionCount_one": "{{count}} selected",
+      "selectionCount_other": "{{count}} selected",
+      "pageLabel": "Page {{n}}",
+      "blankLabel": "Blank",
+      "blankTitle": "Insert blank page",
+      "size": "Size",
+      "sizeA4": "A4",
+      "sizeLetter": "Letter",
+      "orientation": "Orientation",
+      "portrait": "Portrait",
+      "landscape": "Landscape",
+      "insert": "Insert",
+      "selectTitle": "Add pages from PDF",
+      "selectAll": "All",
+      "selectNone": "None",
+      "add": "Add pages",
+      "resultRemoved_one": "{{count}} page removed",
+      "resultRemoved_other": "{{count}} pages removed",
+      "resultBlanked_one": "{{count}} page kept as a blank page because it has content",
+      "resultBlanked_other": "{{count}} pages kept as blank pages because they have content",
+      "resultKept_one": "{{count}} blank page kept because it has content",
+      "resultKept_other": "{{count}} blank pages kept because they have content",
+      "refusedTitle": "Pages not changed",
+      "refusedRecognition": "Pages cannot be changed while AI recognition works on this note.",
+      "undoHasContent": "The added page has content now and cannot be removed. Delete what is on it first.",
+      "closedByChange": "The pages were changed on another device. Open Pages again to see them.",
+      "helpDeleted": "Deleted pages stay inside the stored PDF file. A page with anything on it becomes a blank page; delete it again once it is empty.",
+      "formatLabel": "Page format",
+      "formatHelp": "Used for page breaks, export and recognition while the note has no PDF. Ink does not move."
     }
   },
   "recycleBin": {
@@ -859,7 +986,7 @@
     "progress": "{{current}} / {{total}}",
     "welcome": {
       "title": "Welcome",
-      "body": "Your changes are saved automatically as you work — there's no save button. When you close a note, it also syncs to Nextcloud if you've set up sync."
+      "body": "Your changes are saved automatically as you work — there's no save button. When you close a note, it is also synced if you've set up sync."
     },
     "pan": {
       "title": "Pan & zoom",
@@ -900,6 +1027,10 @@
     "firstTextBox": {
       "title": "Text boxes",
       "body": "A tap on the page starts a text box there. Drag the bar above it to move it and its right edge to change the width. A tap just below a text continues it."
+    },
+    "firstPages": {
+      "title": "Pages",
+      "body": "This button belongs to the PDF page you are looking at. Delete the page, insert a blank page or pages from another PDF after it, or open Pages to see them all. Deleting a page with anything on it turns it into a blank page instead of removing it completely, and every change can be undone. If you sync across devices, update them all to 0.5.45 or later so edited PDFs display and export properly."
     }
   },
   "backup": {
@@ -1149,5 +1280,26 @@
     "deletedByOwner": {
       "notice": "The owner deleted this note. What you wrote is kept with it in the owner's recycle bin."
     }
+  },
+  "syncProgress": {
+    "listing": "Checking what is on the server…",
+    "downloading": "Downloading {{done}} of {{total}} · {{percent}}% overall",
+    "checking": "Checking notes {{done}} of {{total}} · {{percent}}% overall",
+    "comparing": "Comparing with the server {{done}} of {{total}} · {{percent}}% overall",
+    "uploading": "Uploading {{done}} of {{total}} · {{percent}}% overall",
+    "saving": "Saving {{done}} of {{total}} · {{percent}}% overall"
+  },
+  "storageWarning": {
+    "writeFailedFull": "Recent changes could not be saved: the storage on this device is full. Free up space. This message stays until saving works again.",
+    "writeFailedError": "Recent changes could not be saved because of a storage error. This message stays until saving works again.",
+    "lowSpace": "Storage on this device is almost full. Free up space so that changes can still be saved.",
+    "dismiss": "Dismiss"
+  },
+  "rating": {
+    "title": "Is NoteBerg helpful to you?",
+    "message": "NoteBerg is free and open source, without ads. A rating on Google Play helps other people find the app. It would be great if you could take a moment to rate it.",
+    "rateNow": "Rate now",
+    "later": "Remind me later",
+    "never": "Never ask again"
   }
 }

@@ -15,10 +15,15 @@
  *
  * Logs *what was called and with what arguments*, never fetched note
  * content/images/strokes — that's the audit-relevant fact, not the payload.
+ *
+ * With local encryption on, the arguments (a search's words, a note's id) and the
+ * error text are stored encrypted, like a note's content: they tell what the
+ * notes are about. Tool, time, token name, outcome and duration stay readable.
+ * A call logged while the app is locked keeps no arguments at all.
  */
 
 import { openDB } from "idb";
-import { getSetting, setSetting } from "./storage.js";
+import { getSetting, isLocalEncryptionEnabled, setSetting } from "./storage.js";
 
 const DB_NAME = "NoteBergMcpLog";
 const DB_VERSION = 1;
@@ -79,7 +84,7 @@ export async function appendAuditEntry({
   if (!(await isAuditLogEnabled())) return;
 
   const db = await getDb();
-  await db.add(STORE_NAME, {
+  const entry = {
     timestamp: Date.now(),
     tool,
     arguments: args ?? {},
@@ -87,9 +92,78 @@ export async function appendAuditEntry({
     ok,
     errorMessage: errorMessage ?? null,
     durationMs,
-  });
+  };
+  let record = entry;
+  if (await isLocalEncryptionEnabled()) {
+    const key = await currentKey();
+    record = key ? await seal(entry, key) : { ...entry, arguments: null, errorMessage: null };
+  }
+  await db.add(STORE_NAME, record);
 
   await enforceCap(db);
+}
+
+/** The encryption key, or null while the app is locked. */
+async function currentKey() {
+  const { getEncryptionKey, isAppUnlocked } = await import("./masterPassword.js");
+  return isAppUnlocked() ? getEncryptionKey() : null;
+}
+
+async function seal(entry, key) {
+  const { encryptObject } = await import("./encryption.js");
+  const { arguments: args, errorMessage, ...readable } = entry;
+  return { ...readable, sealed: await encryptObject({ arguments: args, errorMessage }, key) };
+}
+
+/** @throws when it cannot be decrypted */
+async function unseal(record) {
+  const { decryptObject } = await import("./encryption.js");
+  const { getEncryptionKey } = await import("./masterPassword.js");
+  const { sealed, ...readable } = record;
+  return { ...readable, ...(await decryptObject(sealed, getEncryptionKey())) };
+}
+
+/** An entry as the log shows it: without its arguments if they cannot be decrypted. */
+async function open(record) {
+  if (!record.sealed) return record;
+  try {
+    return await unseal(record);
+  } catch {
+    const { sealed: _sealed, ...readable } = record;
+    return { ...readable, arguments: null, errorMessage: null };
+  }
+}
+
+/**
+ * Bring every logged entry in line with the local encryption setting.
+ * @returns {Promise<{converted: number, unreadable: number}>}
+ * @throws when encryption is on and the app is locked
+ */
+export async function convertAuditLogEncryption() {
+  const enabled = await isLocalEncryptionEnabled();
+  const db = await getDb();
+  const records = await db.getAll(STORE_NAME);
+  const toSeal = enabled && records.some((r) => !r.sealed && r.arguments);
+  const key = toSeal ? await currentKey() : null;
+  if (toSeal && !key) throw new Error("Cannot encrypt the MCP access log - app is locked");
+
+  let converted = 0;
+  let unreadable = 0;
+  for (const record of records) {
+    let next = null;
+    if (enabled && !record.sealed && record.arguments) next = await seal(record, key);
+    if (!enabled && record.sealed) {
+      try {
+        next = await unseal(record);
+      } catch {
+        unreadable++;
+      }
+    }
+    if (!next) continue;
+    await db.put(STORE_NAME, next);
+    converted++;
+  }
+  return { converted, unreadable };
 }
 
 /**
@@ -125,7 +199,12 @@ async function enforceCap(db) {
 export async function getRecentAuditEntries(limit = 50, offset = 0) {
   const db = await getDb();
   const all = await db.getAllFromIndex(STORE_NAME, "timestamp");
-  return all.reverse().slice(offset, offset + limit);
+  return Promise.all(
+    all
+      .reverse()
+      .slice(offset, offset + limit)
+      .map(open),
+  );
 }
 
 export async function getAuditEntryCount() {

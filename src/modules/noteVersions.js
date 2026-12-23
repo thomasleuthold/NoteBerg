@@ -20,8 +20,17 @@
  * Main thread only: stamps come from this app's clock (hlc.js).
  */
 
+import { positionRecord } from "./boxShifts.js";
 import { getClock, stampDevice } from "./hlc.js";
 import { ELEMENT_KINDS, mergeVersionFields, SCALAR_FIELDS, storedMedia } from "./noteMerge.js";
+import { encodeShiftSeen } from "./shiftTransform.js";
+import {
+  duplicateIdNamer,
+  formatPosition,
+  mayHaveBoxes,
+  parseContent,
+  serializeContent,
+} from "./textBoxes.js";
 
 const VERSION_FIELDS = new Set(["v", "seen", "restores"]);
 const list = (value) => (Array.isArray(value) ? value : []);
@@ -147,6 +156,13 @@ export class NoteVersioner {
     this._deleted = {}; // kind -> Set(dead keys)
     this._scalars = {}; // field -> JSON
     this._forced = new Set(); // keys to stamp at the next save although unchanged
+    this._boxY = new Map(); // text box id -> its position as last stored or stamped
+    this._forcedBoxes = new Set(); // box ids to stamp at the next stampBoxes although unmoved
+  }
+
+  /** Stamp a text box at the next stampBoxes although it did not move (a page operation's decision). */
+  touchBox(id) {
+    if (id) this._forcedBoxes.add(id);
   }
 
   get clock() {
@@ -164,6 +180,63 @@ export class NoteVersioner {
     for (const kind of Object.keys(ELEMENT_KINDS)) this._remember(note, kind);
     for (const field of SCALAR_FIELDS) this._scalars[field] = JSON.stringify(note[field] ?? null);
     this._forced.clear();
+    this.rememberBoxes(note.content);
+  }
+
+  /**
+   * The text boxes' positions the editor now shows came from storage (or a
+   * replay of shifts): not the user's doing.
+   * @param {string} html
+   */
+  rememberBoxes(html) {
+    this._boxY = new Map();
+    this._forcedBoxes.clear();
+    if (!mayHaveBoxes(html)) return;
+    for (const box of parseContent(html).boxes) {
+      if (box.y !== null) this._boxY.set(box.id, formatPosition(box.y));
+    }
+  }
+
+  /**
+   * Give every text box whose position changed since it was stored (a move by
+   * the user, or by a page operation) a fresh shift record: set now, having
+   * seen the shifts the note knows (pdf_pages_design.md D11, boxShifts.js).
+   * Call before the text is saved, after any shift the change records.
+   * @param {string} html - the editor's text
+   * @param {object} note - for the shifts it knows
+   * @returns {{html: string, records: Map<string, object>}} the text with the
+   *   records written, and the records given (by box id)
+   */
+  stampBoxes(html, note) {
+    const records = new Map();
+    // Only the boxes the text holds now are remembered: one removed (an undo
+    // of its creation) and brought back (the redo) is stamped again
+    if (!mayHaveBoxes(html)) {
+      this._boxY = new Map();
+      this._forcedBoxes.clear();
+      return { html, records };
+    }
+    const parsed = parseContent(html, {
+      newId: duplicateIdNamer(),
+    });
+    const known = knownShifts(note) ?? {};
+    for (const box of parsed.boxes) {
+      if (box.y === null) continue;
+      // Unchanged since stored: left as it is, tracked or not (a box written
+      // before, or by an old client, stays untracked until it is moved)
+      if (this._boxY.get(box.id) === formatPosition(box.y) && !this._forcedBoxes.has(box.id)) {
+        continue;
+      }
+      const record = positionRecord(box.y, this.clock.now(), known);
+      Object.assign(box, record);
+      records.set(box.id, record);
+    }
+    this._boxY = new Map();
+    for (const box of parsed.boxes) {
+      if (box.y !== null) this._boxY.set(box.id, formatPosition(box.y));
+    }
+    this._forcedBoxes.clear();
+    return { html: records.size > 0 ? serializeContent(parsed) : html, records };
   }
 
   _remember(note, kind) {
@@ -190,10 +263,19 @@ export class NoteVersioner {
   /**
    * Record an insert space (§10.7 D). Call before the moved elements are saved:
    * they are stamped as having seen it.
+   * @param {{y: number, delta: number, undoes?: string, pages?: boolean}} shift -
+   *   `undoes`: the stamp of the shift this one reverses (an undo, pdf_pages_design.md
+   *   §9 R3); `pages`: a page operation's, which moves the pages too
    * @returns {object} the recorded shift
    */
-  recordShift(note, { y, delta }) {
-    const shift = { v: this.clock.now(), y, delta };
+  recordShift(note, { y, delta, undoes, pages = false }) {
+    // The shifts its line is measured with: a merge moves the line through
+    // those it had not seen (shiftTransform.js, pdf_pages_design.md §9 R8)
+    const v = this.clock.now();
+    const shift = { v, y, delta, seen: encodeShiftSeen(knownShifts(note), stampDevice(v)) };
+    if (undoes) shift.undoes = undoes;
+    // A page operation's shift moves the pages too; an insert space never does
+    if (pages) shift.pages = true;
     note.shifts = [...list(note.shifts), shift];
     return shift;
   }
@@ -227,7 +309,13 @@ export class NoteVersioner {
 
     if (kind === "media") {
       // Stacking order is the array order: give it keys the merge can sort by
-      const reordered = assignStackingOrder(items.filter((item) => !item.pending));
+      // PDF pages are the background, always below the rest (the merge puts them
+      // first), so they take no part: a renumbering would stamp every page, and a
+      // device holding an older page layout would then win with it (pdf_pages_design.md
+      // §9)
+      const reordered = assignStackingOrder(
+        items.filter((item) => !item.pending && item.type !== "pdf-page"),
+      );
       for (const id of reordered) this._forced.add(id);
     }
 

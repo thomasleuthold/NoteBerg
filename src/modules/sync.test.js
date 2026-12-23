@@ -83,6 +83,8 @@ let getIsSyncing;
 let getLastSyncResult;
 let whenSyncIdle;
 let onSyncStatusChange;
+let runExclusiveSync;
+let resetLastSyncResult;
 
 function emptyResult(overrides = {}) {
   return {
@@ -118,8 +120,15 @@ beforeEach(async () => {
   fullSync.mockResolvedValue(emptyResult());
   window.dispatchEvent = vi.fn();
 
-  ({ performSync, getIsSyncing, getLastSyncResult, onSyncStatusChange, whenSyncIdle } =
-    await import("./sync.js"));
+  ({
+    performSync,
+    getIsSyncing,
+    getLastSyncResult,
+    onSyncStatusChange,
+    whenSyncIdle,
+    runExclusiveSync,
+    resetLastSyncResult,
+  } = await import("./sync.js"));
 });
 
 describe("whenSyncIdle", () => {
@@ -173,6 +182,73 @@ describe("performSync guard conditions", () => {
 
     resolveFullSync(emptyResult());
     await firstSync;
+  });
+
+  // Review 2026-12-02, #1: the sign-in check reads the keystore (an await); the
+  // slot was free meanwhile, so a provider switch could run alongside the sync
+  describe("while the sign-in is being checked", () => {
+    let signIn;
+    beforeEach(() => {
+      isAuthenticated.mockImplementation(() => new Promise((resolve) => (signIn = resolve)));
+    });
+
+    it("holds the slot: a provider switch (an exclusive sync) is turned away", async () => {
+      const syncing = performSync({ silent: true });
+      const switchWork = vi.fn(async () => true);
+      expect(await runExclusiveSync(switchWork)).toBeNull();
+      expect(switchWork).not.toHaveBeenCalled();
+
+      signIn(true);
+      await syncing;
+      expect(fullSync).toHaveBeenCalledTimes(1);
+      // and once the sync is done, the switch gets its turn
+      expect(await runExclusiveSync(switchWork)).toBe(true);
+    });
+
+    it("holds the slot: a second sync is skipped without asking the keystore again", async () => {
+      const first = performSync({ silent: true });
+      expect(await performSync({ silent: true })).toBeNull();
+      expect(isAuthenticated).toHaveBeenCalledTimes(1);
+      signIn(true);
+      await first;
+      expect(fullSync).toHaveBeenCalledTimes(1);
+    });
+
+    it("frees the slot when nobody is signed in, without reporting a sync, and lets waiters go on", async () => {
+      const statuses = [];
+      onSyncStatusChange((status) => statuses.push(status));
+      const syncing = performSync({ silent: true });
+      let idle = false;
+      const waiting = whenSyncIdle().then(() => {
+        idle = true;
+      });
+
+      signIn(false);
+      expect(await syncing).toBeNull();
+      await waiting;
+      expect(idle).toBe(true);
+      expect(getIsSyncing()).toBe(false);
+      expect(statuses).toEqual([]);
+      expect(fullSync).not.toHaveBeenCalled();
+    });
+
+    it("frees the slot when the check itself fails", async () => {
+      isAuthenticated.mockRejectedValueOnce(new Error("keystore locked"));
+      await expect(performSync({ silent: true })).rejects.toThrow(/keystore locked/);
+      expect(getIsSyncing()).toBe(false);
+      isAuthenticated.mockResolvedValue(true);
+      await performSync({ silent: true });
+      expect(fullSync).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe("resetLastSyncResult", () => {
+  it("forgets the last result, so the footer does not show another server's sync", async () => {
+    await performSync();
+    expect(getLastSyncResult()).not.toBeNull();
+    resetLastSyncResult();
+    expect(getLastSyncResult()).toBeNull();
   });
 });
 

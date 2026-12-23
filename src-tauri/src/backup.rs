@@ -198,11 +198,13 @@ impl Reader {
         let mut out = Vec::with_capacity(self.zip.len());
         for i in 0..self.zip.len() {
             if let Ok(entry) = self.zip.by_index_raw(i) {
+                // A name that doesn't decode can't be read by name either
+                let Ok(name) = entry.name() else { continue };
                 if !entry.is_file() {
                     continue;
                 }
                 out.push(EntryInfo {
-                    name: entry.name().to_string(),
+                    name: name.to_string(),
                     size: entry.size(),
                     compressed_size: entry.compressed_size(),
                     encrypted: entry.encrypted(),
@@ -229,7 +231,8 @@ impl Reader {
     pub fn unlock(&mut self, password: &str) -> Result<(), String> {
         let first_encrypted = (0..self.zip.len()).find_map(|i| {
             let e = self.zip.by_index_raw(i).ok()?;
-            (e.is_file() && e.encrypted()).then(|| e.name().to_string())
+            let name = e.name().ok()?.to_string();
+            (e.is_file() && e.encrypted()).then_some(name)
         });
         if let Some(name) = first_encrypted {
             match self.zip.by_name_decrypt(&name, password.as_bytes()) {

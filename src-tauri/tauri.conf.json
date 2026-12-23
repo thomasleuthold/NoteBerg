@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "NoteBerg",
-  "version": "0.5.44",
+  "version": "0.5.45",
   "identifier": "eu.noteberg.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -48,11 +48,36 @@
       "wix": {
         "bannerPath": "icons/msi2.bmp",
         "dialogImagePath": "icons/msi1.bmp",
-        "version": "0.5.44.10"
+        "version": "0.5.45.23"
       }
     },
     "android": {
-      "versionCode": 544010
+      "versionCode": 545023
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "mobile": [
+        {
+          "scheme": [
+            "eu.noteberg.app"
+          ],
+          "host": "oauth",
+          "pathPrefix": [
+            "/"
+          ],
+          "appLink": false
+        },
+        {
+          "scheme": [
+            "com.googleusercontent.apps.322315681991-c66l5jmofqcaciabebinm0t3d2h73o0b"
+          ],
+          "pathPrefix": [
+            "/oauth2redirect"
+          ],
+          "appLink": false
+        }
+      ]
     }
   }
 }

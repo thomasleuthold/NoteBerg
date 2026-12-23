@@ -1214,6 +1214,7 @@ export class TextLayer {
         if (model.y !== null && (box.x !== model.x || box.y !== model.y || box.w !== model.w)) {
           box.setGeometry(model);
         }
+        box.record = TextBox.recordOf(model);
         if (this._htmlOf(box) !== model.html) this._setBoxHtml(box, model.html);
       } else {
         box = new TextBox(model);
@@ -1396,11 +1397,21 @@ export class TextLayer {
    * @param {number} dy
    */
   moveBoxes(ids, dy) {
-    const wanted = new Set(ids);
-    const boxes = this._boxes.filter((b) => wanted.has(b.id));
-    if (boxes.length === 0 || dy === 0) return;
-    for (const box of boxes)
-      box.setGeometry({ x: box.x, y: Math.max(0, (box.y ?? 0) + dy), w: box.w });
+    if (dy === 0) return;
+    this.shiftBoxes(new Map(ids.map((id) => [id, dy])));
+  }
+
+  /**
+   * Move boxes each by its own distance (page operations, pdf_pages_design.md
+   * §4.1) and save once, as moveBoxes does: recorded by the caller's command.
+   * @param {Map<string, number>} moves - box id -> dy
+   */
+  shiftBoxes(moves) {
+    const boxes = this._boxes.filter((b) => (moves.get(b.id) ?? 0) !== 0);
+    if (boxes.length === 0) return;
+    for (const box of boxes) {
+      box.setGeometry({ x: box.x, y: Math.max(0, (box.y ?? 0) + moves.get(box.id)), w: box.w });
+    }
     const after = this.getContent();
     this._lastHtml = after;
     this._updateContentHeight();
@@ -1410,9 +1421,57 @@ export class TextLayer {
     this.onContentChange(after);
   }
 
+  /**
+   * Give boxes their shift records (set when their position was stamped, see
+   * NoteVersioner.stampBoxes), so the next getContent() writes them.
+   * @param {Map<string, {y0: number, at: string, seen: string}>} records
+   */
+  setBoxRecords(records) {
+    for (const box of this._boxes) {
+      const record = records.get(box.id);
+      if (record) box.record = record;
+    }
+    this._lastHtml = this.getContent();
+  }
+
+  /**
+   * The boxes as page operations see them (pdf_pages_design.md §4.1): every box
+   * but the implicit main one, with its top and measured height (content px).
+   * @returns {Array<{id: string, y: number, height: number}>}
+   */
+  layoutBoxes() {
+    return this._boxes
+      .filter((b) => b.y !== null)
+      .map((b) => ({ id: b.id, y: b.y, height: b.el.offsetHeight || b.height || 0 }));
+  }
+
+  /**
+   * The implicit main box's measured extent (content px), or null when it
+   * shows nothing: it counts as content for the emptiness test (D8).
+   * @returns {{top: number, bottom: number}|null}
+   */
+  mainTextExtent() {
+    if (!this._main) return null;
+    // Measured now: the frame's measure (_mainHug) lags a change by a frame,
+    // and a page operation decides on what the text shows at this moment
+    const hug = this._measureMainHug();
+    if (!hug) return null;
+    return { top: hug.y, bottom: hug.y + hug.h };
+  }
+
   /** Record pending typing as its own undo step now (before another command is pushed). */
   flushHistory() {
     this._pushHistoryCommand();
+  }
+
+  /**
+   * Commit what is being edited before a layout change (pdf_pages_design.md
+   * §4.1): pending typing becomes its own undo step and the active box is
+   * left (an empty one goes, so it is not content the page operation sees).
+   */
+  commitEditing() {
+    this._pushHistoryCommand();
+    this._deactivate();
   }
 
   /**
@@ -1766,7 +1825,7 @@ export class TextLayer {
 
   /**
    * Paste into the active box: a pasted image becomes a page image at the
-   * caret (DESIGN §12), pasted HTML loses its images and box wrappers.
+   * caret (text_boxes_design.md §10), pasted HTML loses its images and box wrappers.
    * @private
    */
   _onPaste(e) {
@@ -2005,7 +2064,7 @@ export class TextLayer {
       const html = this._htmlOf(box);
       // An empty box is not content (a new box until it has text, or one emptied)
       if (isEmptyBoxHtml(html)) continue;
-      out += boxHtml({ id: box.id, x: box.x, y: box.y, w: box.w, html });
+      out += boxHtml({ id: box.id, x: box.x, y: box.y, w: box.w, html, ...(box.record ?? {}) });
     }
     return out;
   }

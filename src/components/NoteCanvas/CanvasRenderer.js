@@ -12,6 +12,7 @@ import {
   getRenderedMedia,
   setPinnedRenderKeys,
 } from "../../modules/mediaManager.js";
+import { pageHeight } from "../../modules/pageGeometry.js";
 
 /** On-screen width of the bar marking an approximate hit, in CSS px. */
 const APPROX_MARKER_WIDTH = 6;
@@ -1374,6 +1375,8 @@ export class CanvasRenderer {
    * @param {boolean} fastMode - Skip pressure rendering for scroll performance
    */
   _drawBuffer(fastMode = false) {
+    // Destroyed: a timer or a finished load may still ask for a frame
+    if (!this.ctx) return;
     const startTime = performance.now();
 
     // Clear canvas, then paint the page colour into the bitmap itself, rather
@@ -1749,7 +1752,7 @@ export class CanvasRenderer {
     const pinned = this._pinnedKeyScratch;
     pinned.length = 0;
     for (const item of visible) {
-      if (item.type !== "pdf-page") continue;
+      if (item.type !== "pdf-page" || item.blank) continue;
       pinned.push(getRenderCacheKey(item, this.resolutionScale, { invertForDarkTheme: true }));
     }
     setPinnedRenderKeys(pinned);
@@ -1953,7 +1956,9 @@ export class CanvasRenderer {
 
     const bounds = [];
     for (const item of this.mediaManager.getItems()) {
-      if (item.type !== "pdf-page") continue;
+      // A blank page follows the theme like the canvas (not white paper): ink
+      // on it keeps the normal palette (pdf_pages_design.md §6)
+      if (item.type !== "pdf-page" || item.blank) continue;
       bounds.push({ x: item.x, y: item.y, width: item.width, height: item.height });
     }
     // Sorted by y so _strokeNeedsLightPalette can binary-search instead of
@@ -2030,6 +2035,12 @@ export class CanvasRenderer {
   }
 
   _drawPdfPage(item, _fastMode) {
+    // A blank page (pdf_pages_design.md §6) has no file: its outline, and the
+    // note's own background shows through, in the canvas's theme
+    if (item.blank) {
+      this._drawBlankPage(item);
+      return;
+    }
     // 1. Try to draw existing renderable if it matches current scale
     if (
       item.renderable &&
@@ -2228,6 +2239,25 @@ export class CanvasRenderer {
    * Draw a dashed page break line at the bottom of a PDF page
    * @private
    */
+  /**
+   * A blank page: an outline, then the page break as for any page. Nothing is
+   * filled, so the background pattern and the theme's paper colour show.
+   * @private
+   */
+  _drawBlankPage(item) {
+    this.ctx.save();
+    this.ctx.strokeStyle = "rgba(128, 128, 128, 0.6)";
+    this.ctx.lineWidth = 1 / this.resolutionScale;
+    this.ctx.strokeRect(item.x, item.y, item.width, item.height);
+    this.ctx.restore();
+    this._drawPdfPageBreak(item);
+    if (item.id === this.selectedMediaId) {
+      this.ctx.strokeStyle = "#3b82f6";
+      this.ctx.lineWidth = 2;
+      this.ctx.strokeRect(item.x, item.y, item.width, item.height);
+    }
+  }
+
   _drawPdfPageBreak(item) {
     const y = item.y + item.height;
     const lineWidth = 1 / this.resolutionScale; // Keep line crisp at any zoom
@@ -2246,14 +2276,15 @@ export class CanvasRenderer {
   }
 
   /**
-   * Draw A4 page break lines across the full content width.
+   * Draw page break lines across the full content width, for the note's page
+   * format (A4 portrait unless it has `pageFormat`, pdf_pages_design.md §8).
    * Used when the note has no imported PDF so the user can see where pages will break on export.
-   * Matches the A4 proportions used in pdfExport.js (CONTENT_WIDTH=1200, A4 72pt/inch).
    * @private
    */
   _drawA4PageBreaks() {
-    // A4 page height in content space: same calculation as pdfExport.js Case B
-    const A4_CONTENT_PAGE_H = 841.89 / (595.28 / 1200); // ≈ 1696.7 px
+    // The page height in content space for the note's format (A4 portrait by
+    // default): the same function export and recognition use (pageGeometry.js)
+    const A4_CONTENT_PAGE_H = pageHeight(1200, this.pageFormat);
 
     const bufferBottom = this.bufferTop + this.bufferHeight;
     const lineWidth = 1 / this.resolutionScale;
@@ -2342,6 +2373,8 @@ export class CanvasRenderer {
    * @private
    */
   _schedulePdfQueueCheck() {
+    // A page that finished loading after destroy(): nothing left to draw on
+    if (!this.ctx) return;
     if (this._pdfQueueCheckTimeout) {
       clearTimeout(this._pdfQueueCheckTimeout);
     }
@@ -2592,7 +2625,9 @@ export class CanvasRenderer {
           console.warn(`[CanvasRenderer] Snapshot skipped media item ${item.id}:`, err);
           return null;
         };
-        if (item.type === "pdf-page") {
+        if (item.type === "pdf-page" && item.blank) {
+          item.renderable = null; // drawn as an outline below
+        } else if (item.type === "pdf-page") {
           item.renderable = await getRenderedMedia(item, scale, {
             invertForDarkTheme: true,
           }).catch(snapshotFailure);
@@ -2603,6 +2638,13 @@ export class CanvasRenderer {
     );
 
     for (const item of visibleItems) {
+      if (item.type === "pdf-page" && item.blank) {
+        targetCtx.save();
+        targetCtx.strokeStyle = "rgba(128, 128, 128, 0.6)";
+        targetCtx.strokeRect(item.x, item.y, item.width, item.height);
+        targetCtx.restore();
+        continue;
+      }
       // Bitmaps are awaited above and drawn here a tick later, so an LRU
       // eviction in the shared render cache may have released one in between.
       // A zero-sized source makes drawImage throw InvalidStateError and would

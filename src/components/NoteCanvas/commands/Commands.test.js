@@ -175,6 +175,29 @@ describe("NoteCanvas Commands", () => {
     });
   });
 
+  describe("files the commands refer to (pdf_pages_design.md D12)", () => {
+    it("an insert names the files its redo brings back, the PDF included", () => {
+      const cmd = new InsertMediaCommand(
+        [
+          { id: "p1", type: "pdf-page", fileId: "pdf-1" },
+          { id: "p2", type: "pdf-page", fileId: "pdf-1" },
+        ],
+        "pdf-1",
+      );
+      expect(new Set(cmd.referencedFileIds())).toEqual(new Set(["pdf-1"]));
+    });
+
+    it("a delete names the files its undo brings back", () => {
+      const cmd = new DeleteMediaCommand([{ id: "m1", type: "image", fileId: "img-1" }]);
+      expect(cmd.referencedFileIds()).toEqual(["img-1"]);
+    });
+
+    it("a crop names the image before and after it", () => {
+      const cmd = new CropImageCommand("m1", "old-file", {}, "new-file", {});
+      expect(new Set(cmd.referencedFileIds())).toEqual(new Set(["old-file", "new-file"]));
+    });
+  });
+
   describe("InsertMediaCommand", () => {
     it("should undo (remove) and redo (add) media items", () => {
       const newItem = { id: "m3", type: "image" };
@@ -473,7 +496,11 @@ describe("NoteCanvas Commands", () => {
 
       it("records an insert space with its line and distance", () => {
         new ShiftContentCommand(100, ["below"], ["img"], 150).redo(noteCanvas);
-        expect(noteCanvas.noteData.shifts).toEqual([{ v: expect.any(String), y: 150, delta: 100 }]);
+        // With what it had seen (nothing of another device's here), and no `pages`:
+        // an insert space never moves the pages
+        expect(noteCanvas.noteData.shifts).toEqual([
+          { v: expect.any(String), y: 150, delta: 100, seen: "" },
+        ]);
       });
 
       it("records its undo as the opposite shift, and stamps what the undo leaves below the line", () => {
@@ -500,6 +527,42 @@ describe("NoteCanvas Commands", () => {
         noteCanvas._saveMediaChanges.mockClear?.();
         new ShiftContentCommand(100, ["below"], [], 150).redo(noteCanvas);
         expect(noteCanvas._saveMediaChanges).toHaveBeenCalled();
+      });
+
+      it("stamps a text box its undo leaves below the line, and saves the text for it", () => {
+        // A box written into the gap after the insert: the undo moves only what
+        // the insert moved, so the box must have seen the undo's shift, or the
+        // merge (and the next open) would move it up after all
+        const gapBox = `<div class="text-box" data-box-id="tb_gap" data-x="10" data-y="160" data-w="300"><p>t</p></div>`;
+        let stamped = null;
+        noteCanvas.textEditorLayer = {
+          boxIdsBelow: vi.fn(() => ["tb_gap"]),
+          moveBoxes: vi.fn(),
+          getContent: () => `<p>main</p>${gapBox}`,
+        };
+        noteCanvas._onTextContentChange = vi.fn((html) => {
+          stamped = versions.stampBoxes(html, noteCanvas.noteData);
+        });
+        const cmd = new ShiftContentCommand(100, ["below"], [], 150);
+        cmd.redo(noteCanvas);
+        versions.rememberBoxes(`<p>main</p>${gapBox}`);
+        cmd.undo(noteCanvas);
+
+        expect(noteCanvas._onTextContentChange).toHaveBeenCalled();
+        const undoShift = noteCanvas.noteData.shifts.at(-1);
+        expect(undoShift.delta).toBe(-100);
+        expect(stamped.records.get("tb_gap")).toMatchObject({ y0: 160, seen: undoShift.v });
+      });
+
+      it("leaves the text alone when no box is below the line", () => {
+        noteCanvas.textEditorLayer = {
+          boxIdsBelow: vi.fn(() => []),
+          moveBoxes: vi.fn(),
+          getContent: () => "<p>main</p>",
+        };
+        noteCanvas._onTextContentChange = vi.fn();
+        new ShiftContentCommand(100, ["below"], [], 150).redo(noteCanvas);
+        expect(noteCanvas._onTextContentChange).not.toHaveBeenCalled();
       });
 
       it("records nothing for a shift of a selection (no insertion point)", () => {

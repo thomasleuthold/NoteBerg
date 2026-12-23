@@ -1,6 +1,11 @@
 import { defineConfig } from "@playwright/test";
 import { fakeCameraFile } from "./e2e/fixtures/fakeCamera.js";
 
+// Installed Edge where there is one (WebView2 is Chromium-based), so no browser
+// download is needed; on Linux, which has no Edge as a rule, Playwright's own
+// Chromium (`npx playwright install chromium` once). E2E_BROWSER overrides both.
+const BROWSER = process.env.E2E_BROWSER ?? (process.platform === "linux" ? "chromium" : "msedge");
+
 // Own port: vite.config.js pins 3000 (strictPort) for `tauri dev`, and a dev
 // session running there must not collide with, or be reused by, the e2e run.
 const PORT = 3100;
@@ -13,9 +18,9 @@ export default defineConfig({
   reporter: [["list"]],
   use: {
     baseURL: `http://localhost:${PORT}`,
-    // Installed Edge (WebView2 is Chromium-based) — no browser download needed.
-    // Set E2E_BROWSER=chromium to use Playwright's own build instead.
-    channel: process.env.E2E_BROWSER === "chromium" ? undefined : "msedge",
+    // "chromium": the full build in headless mode, not Playwright's default
+    // headless shell, which has no camera (getUserMedia: NotSupportedError)
+    channel: BROWSER,
     headless: true,
     trace: "retain-on-failure",
   },

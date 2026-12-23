@@ -122,10 +122,12 @@ export function computeScale(contentWidth, opts) {
  *
  * @param {{minY: number, maxY: number}} bounds - ink extent in content space
  * @param {number} contentWidth - note content width
+ * @param {{size?: string, orientation?: string}} [pageFormat] - the note's page
+ *   format (pdf_pages_design.md §8); A4 portrait by default
  * @returns {Array<{index: number, contentY: number, contentHeight: number}>}
  */
-export function planBands(bounds, contentWidth) {
-  const pages = pagesInRange(bounds.minY, bounds.maxY, contentWidth);
+export function planBands(bounds, contentWidth, pageFormat) {
+  const pages = pagesInRange(bounds.minY, bounds.maxY, contentWidth, pageFormat);
 
   // A note shorter than one page still renders as a single image covering that
   // page, so page-relative positions stay meaningful.
@@ -135,7 +137,9 @@ export function planBands(bounds, contentWidth) {
   // zero or negative height, which rounds to a 1px image that holds no ink at
   // all. A too-tall image is merely wasteful; a collapsed one loses the note.
   if (pages.length === 0) {
-    return [{ index: 0, contentY: bounds.minY, contentHeight: pageHeight(contentWidth) }];
+    return [
+      { index: 0, contentY: bounds.minY, contentHeight: pageHeight(contentWidth, pageFormat) },
+    ];
   }
 
   return pages.map((page, i) => ({
@@ -384,7 +388,7 @@ export function planNote(strokes, options = {}) {
     padded,
     contentWidth,
     scale: computeScale(contentWidth, opts),
-    bands: planBands(padded, contentWidth),
+    bands: planBands(padded, contentWidth, opts.pageFormat),
   };
 }
 

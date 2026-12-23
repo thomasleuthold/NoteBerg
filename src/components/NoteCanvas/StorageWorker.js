@@ -18,6 +18,7 @@
  *                      what the editor last saw; the outcome is posted back
  *                      (CONTENT_SAVED) when the message has a requestId
  *   SAVE_RECORDINGS  → noteContent (recordings/deletedRecordings) + notes (modified/version/synced)
+ *   DELETE_UNUSED_FILES → files: those of `fileIds` the stored note does not use
  */
 
 import { openDB } from "idb";
@@ -35,6 +36,7 @@ import { mergeNote, splitNote } from "../../modules/noteRecord.js";
 import { noteUploadBody } from "../../modules/noteUpload.js";
 import { assertEditable } from "../../modules/sharing/shareRestrictions.js";
 import { DB_NAME, DB_VERSION } from "../../modules/storage.js";
+import { observeWrites } from "../../modules/storage_health/writeObserver.js";
 import { mergeContent, useHtmlParser } from "../../modules/textMerge.js";
 
 // No DOM in a worker: the text merge parses HTML with linkedom's parser
@@ -44,7 +46,11 @@ let dbPromise = null;
 
 function getDB() {
   if (!dbPromise) {
-    dbPromise = openDB(DB_NAME, DB_VERSION);
+    // Write outcomes go to the main thread (StrokeManager forwards them to
+    // storageHealth): a full disk must reach the user, not only this console.
+    dbPromise = openDB(DB_NAME, DB_VERSION).then((db) =>
+      observeWrites(db, (report) => self.postMessage({ type: "STORAGE_WRITE", report })),
+    );
   }
   return dbPromise;
 }
@@ -117,6 +123,15 @@ async function readPlainNote(noteId, key) {
   return note;
 }
 
+/**
+ * Whether the note was encrypted or decrypted since the worker read it: local
+ * encryption was switched, and localEncryption.js converts the stored notes. What
+ * was prepared would then be stored in the wrong form, so the save starts again.
+ */
+function convertedSince(index, readBefore) {
+  return Boolean(index) && Boolean(index.encrypted) !== Boolean(readBefore.encrypted);
+}
+
 /** Whether two stored values (plain text or an encrypted blob) are the same. */
 function sameStoredValue(a, b) {
   return typeof a === "string" || typeof b === "string"
@@ -129,7 +144,7 @@ function sameStoredValue(a, b) {
  * @returns {Promise<"saved"|"stale"|"failed">} "stale" when `expected` is given and
  *   the stored text is no longer it (something else stored a version since)
  */
-async function saveContent(noteId, data, key) {
+async function saveContent(noteId, data, key, retry = true) {
   const { content: newContent, expected } = data;
   const db = await getDB();
 
@@ -167,6 +182,11 @@ async function saveContent(noteId, data, key) {
 
   const [index, content] = await Promise.all([notesStore.get(noteId), contentStore.get(noteId)]);
 
+  if (retry && convertedSince(index, noteIndex)) {
+    await tx.done;
+    return saveContent(noteId, data, key, false);
+  }
+
   let outcome = "failed";
   if (content && typeof expected === "string" && !sameStoredValue(content.content, checkedValue)) {
     outcome = "stale";
@@ -184,6 +204,22 @@ async function saveContent(noteId, data, key) {
 
   await tx.done;
   return outcome;
+}
+
+/**
+ * Delete those of `fileIds` that the stored note's media no longer use. When the
+ * media cannot be read, nothing is deleted.
+ */
+async function deleteUnusedFiles(noteId, fileIds, key) {
+  const db = await getDB();
+  const [index, content] = await Promise.all([
+    db.get("notes", noteId),
+    db.get("noteContent", noteId),
+  ]);
+  const media = await plainField(content?.media, index?.encrypted, key);
+  if (!Array.isArray(media)) return;
+  const used = new Set([content.pdfSource, ...media.map((item) => item.fileId)]);
+  await Promise.all(fileIds.filter((id) => !used.has(id)).map((id) => db.delete("files", id)));
 }
 
 // Queue for sequential processing — prevents read-modify-write races
@@ -294,7 +330,7 @@ function takesField(field, content, versionFields) {
  *   - kind-specific changes to the index record and content, inside the transaction
  * @returns {Promise<boolean>} whether the note was written
  */
-async function saveElements(kind, save) {
+async function saveElements(kind, save, retry = true) {
   const { noteId, key, items, deleted, versionFields, optional = false } = save;
   const db = await getDB();
 
@@ -330,6 +366,10 @@ async function saveElements(kind, save) {
     notesStore.get(noteId),
     contentStore.get(noteId),
   ]);
+  if (retry && convertedSince(index, noteIndex)) {
+    await tx.done;
+    return saveElements(kind, save, false);
+  }
   const content = existingContent ?? (save.createContent ? { id: noteId } : undefined);
 
   let written = false;
@@ -487,6 +527,8 @@ async function processMessage(e) {
       },
     });
   }
+
+  if (type === "DELETE_UNUSED_FILES") await deleteUnusedFiles(noteId, e.data.fileIds, key);
 
   // The stored text, read after every write queued before this request: what the
   // editor's own saves left there, unless something else stored a text since
