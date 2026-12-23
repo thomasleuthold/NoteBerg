@@ -332,11 +332,13 @@ const ENTITIES = {
  */
 export function searchableText(html) {
   if (!html) return "";
-  const ordered = mayHaveBoxes(html) ? readingOrderHtml(html) : html;
-  return ordered
-    .replace(BLOCK_TAG, " ")
-    .replace(/<[^>]*>/g, "")
-    .replace(/&(nbsp|amp|lt|gt|quot|#39);/g, (entity) => ENTITIES[entity]);
+  let text = (mayHaveBoxes(html) ? readingOrderHtml(html) : html).replace(BLOCK_TAG, " ");
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(/<[^<>]*>/g, "");
+  } while (text !== previous);
+  return text.replace(/&(nbsp|amp|lt|gt|quot|#39);/g, (entity) => ENTITIES[entity]);
 }
 
 /**

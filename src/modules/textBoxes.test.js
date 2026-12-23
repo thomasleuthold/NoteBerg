@@ -231,6 +231,8 @@ describe("text outputs", () => {
     expect(
       searchableText('<p><span class="task-text" data-task-id="t1">x</span></p>'),
     ).not.toContain("task");
+    expect(searchableText("<p><scr<script>ipt>hello</p>")).toContain("hello");
+    expect(searchableText("<p><scr<script>ipt>hello</p>")).not.toMatch(/<|>/);
   });
 });
 

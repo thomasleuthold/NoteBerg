@@ -1,0 +1,6 @@
+name: "CodeQL Config"
+
+# Test fixtures (including frozen snapshots of older releases used by
+# cross-version merge tests) are never shipped and must not be edited.
+paths-ignore:
+  - "**/__fixtures__/**"

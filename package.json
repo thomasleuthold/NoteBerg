@@ -68,5 +68,10 @@
     "pdfjs-dist": "^6.2.108",
     "perspective-transform": "^1.1.3",
     "trumbowyg": "^2.31.0"
+  },
+  "overrides": {
+    "linkedom": {
+      "htmlparser2": "^11.0.0"
+    }
   }
 }
