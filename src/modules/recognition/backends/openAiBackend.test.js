@@ -142,6 +142,83 @@ describe("structured output negotiation", () => {
   });
 });
 
+describe("thinking", () => {
+  const rejection = (status, text) => ({ ok: false, status, text: async () => text });
+  const sentBody = (call) => JSON.parse(fetchMock.mock.calls[call][1].body);
+
+  it("asks the model not to think", async () => {
+    fetchMock.mockResolvedValue(completion('{"words":[]}'));
+    await transcribeBand(band, config);
+    expect(sentBody(0).reasoning_effort).toBe("none");
+  });
+
+  it.each([
+    [400, "Unrecognized request argument supplied: reasoning_effort"],
+    [400, "Reasoning is mandatory for this endpoint and cannot be disabled."],
+    // llama.cpp, when the model's chat template refuses the value.
+    [500, "Jinja Exception: Conflicting thinking settings"],
+  ])("retries without the field on %i: %s", async (status, text) => {
+    fetchMock
+      .mockResolvedValueOnce(rejection(status, text))
+      .mockResolvedValueOnce(completion('{"words":[{"text":"hi"}]}'));
+
+    await expect(transcribeBand(band, config)).resolves.toHaveLength(1);
+
+    expect(sentBody(1).reasoning_effort).toBeUndefined();
+    // Only the rejected field goes; the schema still constrains the reply.
+    expect(sentBody(1).response_format.type).toBe("json_schema");
+  });
+
+  it("copes with a server that rejects both optional fields", async () => {
+    fetchMock
+      .mockResolvedValueOnce(rejection(400, "unknown field response_format"))
+      .mockResolvedValueOnce(rejection(400, "unknown field reasoning_effort"))
+      .mockResolvedValueOnce(completion('{"words":[]}'));
+
+    await expect(transcribeBand(band, config)).resolves.toEqual([]);
+
+    expect(sentBody(2).response_format).toBeUndefined();
+    expect(sentBody(2).reasoning_effort).toBeUndefined();
+  });
+
+  it("gives up when the error persists without the field", async () => {
+    fetchMock.mockResolvedValue(rejection(400, "reasoning is broken"));
+    await expect(transcribeBand(band, config)).rejects.toThrow(/returned 400: reasoning is broken/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry an unrelated server error", async () => {
+    fetchMock.mockResolvedValue(rejection(500, "out of memory"));
+    await expect(transcribeBand(band, config)).rejects.toThrow(/returned 500: out of memory/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  /** A reply cut off at the token cap. */
+  const cutOff = (message) => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ choices: [{ message, finish_reason: "length" }] }),
+  });
+
+  it.each([
+    ["a separate field", { content: "", reasoning_content: "Thinking Process: The user" }],
+    ["the content", { content: "<think>The user wants" }],
+  ])("says so when the cap was spent on thinking in %s", async (_where, message) => {
+    fetchMock.mockResolvedValue(cutOff(message));
+    await expect(transcribeBand(band, config)).rejects.toThrow(
+      /1500-token output limit on thinking/,
+    );
+  });
+
+  it.each([
+    ["after thinking", { content: '{"words":[', reasoning_content: "Let me look" }],
+    ["in the reasoning field", { content: null, reasoning: '{"words":[' }],
+  ])("does not blame thinking for an answer cut off %s", async (_where, message) => {
+    fetchMock.mockResolvedValue(cutOff(message));
+    await expect(transcribeBand(band, config)).rejects.toThrow(/likely looping/);
+  });
+});
+
 describe("response handling", () => {
   it("reports a non-JSON body as a likely wrong URL, naming the URL", async () => {
     fetchMock.mockResolvedValue({

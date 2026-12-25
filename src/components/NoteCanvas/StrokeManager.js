@@ -16,6 +16,7 @@ import {
   updateNote,
   updateNoteCoalesced,
 } from "../../modules/storage.js";
+import { reportWrite } from "../../modules/storage_health/storageHealth.js";
 
 const IS_NEXTCLOUD = import.meta.env.VITE_PLATFORM === "nextcloud";
 
@@ -50,6 +51,10 @@ export class StrokeManager {
         console.error("[StrokeManager] Worker error:", e.message, e);
       };
       this.worker.addEventListener?.("message", (event) => {
+        if (event?.data?.type === "STORAGE_WRITE") {
+          reportWrite(event.data.report);
+          return;
+        }
         if (event?.data?.type !== "STROKES_SAVED") return;
         const sent = this._inFlight.get(event.data.requestId);
         this._inFlight.delete(event.data.requestId);
@@ -199,6 +204,21 @@ export class StrokeManager {
       pdfSource,
       versionFields: this.beforeSave?.("media"),
       key,
+    });
+  }
+
+  /**
+   * Delete those of the files that the stored note no longer uses. In the worker's
+   * queue, so after every save made before. Native only: the Nextcloud app
+   * cleans up with each media save.
+   */
+  deleteUnusedFiles(fileIds) {
+    if (!this.worker || this.readOnly || fileIds.length === 0) return;
+    this.worker.postMessage({
+      type: "DELETE_UNUSED_FILES",
+      noteId: this.noteId,
+      fileIds,
+      key: isAppUnlocked() ? getEncryptionKey() : null,
     });
   }
 

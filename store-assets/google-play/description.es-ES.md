@@ -13,75 +13,56 @@ NoteBerg: Notas a mano
 ## Descripción breve (máx. 80 caracteres)
 
 ```
-Notas manuscritas y anotación de PDF con lápiz - sin conexión, sync Nextcloud
+Cuaderno digital y anotar PDF con lápiz: sin conexión, privado, sin suscripción
 ```
 
 ## Descripción completa (máx. 4000 caracteres)
 
 ```
-NoteBerg es una app de notas a mano para tu lápiz óptico: escribe a mano, anota PDF y escribe texto en un mismo cuaderno - sin conexión primero, con sincronización opcional con tu propio servidor Nextcloud. Código abierto, sin cuenta, sin anuncios.
+NoteBerg es un cuaderno digital y una app gratuita y de código abierto para tomar notas manuscritas, anotar PDF y escribir texto en tablets y teléfonos Android. Toma apuntes con naturalidad con tu lápiz óptico o S Pen, marca documentos PDF, graba notas de voz y organiza cuadernos para estudiar, clases, trabajo o reuniones — sin conexión primero, privado, sin anuncios y sin suscripción.
 
-NOTAS MANUSCRITAS CON TU LÁPIZ
-- Escribe con naturalidad con un lápiz activo o S Pen - con sensibilidad a la presión
-- Bolígrafo y marcador con colores personalizables
-- Selección con lazo - mueve, escala, gira y copia la escritura a mano
-- Tu lápiz se detecta automáticamente: el lápiz escribe, un dedo desplaza, dos dedos hacen zoom y desplazan
-- Fondos de página rayados y cuadriculados
-- Deshacer/rehacer sin límite
+NOTAS MANUSCRITAS Y BOCETOS CON TU LÁPIZ
+• Escritura natural como en papel con lápiz activo, stylus o S Pen y sensibilidad a la presión
+• Detección automática del lápiz y rechazo de palma: escribe o dibuja con el lápiz, desplaza con un dedo y haz zoom con dos
+• Bolígrafo, marcador/resaltador y borrador con colores personalizables
+• Herramienta lazo para seleccionar, mover, cambiar el tamaño, girar y copiar notas a mano o bocetos
+• Plantillas de papel rayado y cuadriculado; deshacer y rehacer sin límite
 
-ANOTACIÓN DE PDF
-- Importa PDF y anótalos con bolígrafo, marcador y texto
-- Exporta cualquier nota a PDF con paginación A4
+ANOTACIÓN, MARCADO Y EDITOR DE PDF
+• Importa PDF y anota apuntes, diapositivas de clase, documentos o formularios con lápiz, marcador y cuadros de texto
+• Editor de páginas PDF integrado: elimina páginas (tus notas a mano quedan en una página en blanco), inserta páginas en blanco (A4 o Carta, vertical u horizontal) o añade páginas de otro PDF — todo se puede deshacer
+• Exporta y comparte tus notas como PDF con anotaciones vectoriales, casillas de tareas y texto seleccionable y buscable
 
-SINCRONIZACIÓN CON NEXTCLOUD - AUTOALOJADA, OPCIONAL
-- Sincroniza tus cuadernos con tu propio servidor Nextcloud mediante WebDAV
-- Inicio de sesión seguro en Nextcloud (Login Flow v2) - tu contraseña principal nunca se introduce en la app
-- Sin conexión primero - todas las notas están en tu dispositivo y funcionan sin Internet
-- Resolución de conflictos para cambios hechos en varios dispositivos
-- Las mismas notas en Android, en Windows y en la app NoteBerg para Nextcloud
+TEXTO ESCRITO, FORMATO ENRIQUECIDO Y TAREAS
+• Toca cualquier punto de la página o de un PDF para añadir cuadros de texto móviles que se alinean a las líneas o cuadrícula
+• Combina escritura a mano y texto escrito con formato enriquecido, tablas, fuentes, colores y listas de tareas
+• Marca notas manuscritas como tareas con estado, prioridad y fecha límite; filtra y ordena tareas en todos tus cuadernos
 
-TOMA DE NOTAS CON TEXTO ENRIQUECIDO
-- Editor de texto con formato, tablas, colores y tamaños de letra
-- Casillas de tareas dentro de tus notas
-- Marca notas manuscritas como tareas y ve todas las tareas abiertas de todos tus cuadernos
+NOTAS DE VOZ Y ESCÁNER DE DOCUMENTOS
+• Graba audio y notas de voz directamente dentro de cualquier nota para clases o reuniones, con nivel uniforme
+• Escáner de documentos integrado: el modo Documento detecta los bordes en directo, endereza la perspectiva y suaviza sombras
+• Inserta fotos e imágenes desde la cámara o galería con «Ajustar a la página»
 
-ESCANEAR DOCUMENTOS Y AÑADIR FOTOS
-- Inserta fotos desde la cámara o la galería
-- El modo Documento marca la página en directo, la endereza y suaviza las sombras - como escaneada
-- El recorte en perspectiva encuentra solo las esquinas de la página
+ORGANIZAR, BUSCAR Y ESCRITURA A TEXTO (OCR)
+• Organiza tus cuadernos digitales con miniaturas visuales y una papelera con restauración
+• Búsqueda de texto completo en títulos, texto escrito, PDF y escritura reconocida
+• Reconocimiento de escritura por IA opcional (escritura a mano a texto / OCR) con tu propio modelo de visión local (Ollama, LM Studio) o en la nube — desactivado por defecto, siempre manual, sin servicio integrado ni clave de API incluida
 
-GRABACIÓN DE AUDIO
-- Graba audio directamente en una nota, con el mismo nivel de grabación en cada dispositivo
-
-ORGANIZAR Y BUSCAR
-- Cuadernos con miniaturas de cada nota
-- Búsqueda de texto completo en el texto escrito y en la escritura a mano reconocida
-- Papelera con restauración
-
-RECONOCIMIENTO DE ESCRITURA A MANO (OPCIONAL)
-- Convierte la escritura a mano en texto buscable con un modelo de visión de IA que configuras tú: local (LM Studio, Ollama) o mediante una API en la nube (compatible con OpenAI, Replicate)
-- Desactivado por defecto y siempre iniciado manualmente - no se envía nada hasta que eliges un servicio y aceptas el destino
-- Sin servicio integrado ni clave de API incluida - usas la tuya
-
-PRIVACIDAD Y SEGURIDAD
-- Tus notas se quedan en tu dispositivo; no tenemos servidores ni cuentas
-- Contraseña maestra opcional con cifrado PBKDF2 + AES-256-GCM
-- Credenciales de Nextcloud guardadas en el Android Keystore, nunca en texto plano
-
-COPIA DE SEGURIDAD Y RESTAURACIÓN
-- Guarda cuadernos, notas, imágenes, PDF y grabaciones en un solo archivo .zip, protegido con contraseña si quieres (AES-256)
-- La restauración nunca sobrescribe una nota en silencio - las copias sustituidas van a la papelera
+SIN CONEXIÓN PRIMERO, PRIVADO Y SINCRONIZACIÓN FLEXIBLE
+• Todas tus notas permanecen sin conexión en tu dispositivo — sin cuenta, sin rastreo, sin anuncios y sin suscripción
+• Sincronización opcional con Nextcloud autoalojado (WebDAV + Login Flow v2 y compartición de cuadernos en vista previa), Google Drive u OneDrive
+• Toma notas en Android, Windows, Linux y en la app web de Nextcloud con fusión automática de cambios
+• Cifrado local opcional (contraseña maestra, AES-256) y cifrado de extremo a extremo con frase de contraseña para la nube
+• Copia de seguridad .zip protegida con contraseña y restauración sin sobrescribir notas en silencio
 
 ADEMÁS
-- Modo oscuro
-- 9 idiomas: español, inglés, alemán, francés, italiano, japonés, coreano, portugués, chino
+• Modo oscuro y modo claro
+• 9 idiomas: español, inglés, alemán, francés, italiano, japonés, coreano, portugués, chino
+• Código abierto (licencia MIT): https://github.com/thomasleuthold/NoteBerg
 
-CÓDIGO ABIERTO
-NoteBerg es de código abierto (licencia MIT): https://github.com/thomasleuthold/NoteBerg
-
-NoteBerg está en beta y no ha pasado una auditoría de seguridad formal - evita guardar datos muy sensibles. Tus comentarios e informes de errores son bienvenidos en GitHub Issues.
+NoteBerg está en beta sin auditoría de seguridad formal — evita guardar datos muy sensibles. Comentarios e informes de errores bienvenidos en GitHub Issues.
 ```
 
 ## Palabras clave de esta ficha
 
-notas a mano, notas manuscritas, tomar notas, cuaderno, lápiz óptico, S Pen, anotar PDF, anotación de PDF, Nextcloud, notas Nextcloud, sin conexión, autoalojado, WebDAV, escanear documentos, reconocimiento de escritura, código abierto, privacidad.
+notas a mano, notas manuscritas, tomar notas, apuntes, cuaderno digital, tablet Android, lápiz óptico, stylus, S Pen, rechazo de palma, dibujar, bocetos, plantillas, anotar PDF, editor de PDF, estudiar, clases, trabajo, reuniones, notas de voz, escáner de documentos, escritura a texto, OCR, gratis, sin anuncios, sin suscripción, privado, sin conexión, cifrado, Nextcloud, Google Drive, OneDrive, autoalojado, WebDAV, código abierto.

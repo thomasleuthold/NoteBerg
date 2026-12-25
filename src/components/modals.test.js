@@ -776,3 +776,39 @@ describe("showRecognitionOptionsDialog", () => {
     await choice;
   });
 });
+
+describe("edit note modal: the page format (pdf_pages_design.md §8)", () => {
+  beforeEach(async () => {
+    document.body.innerHTML = "";
+    modals = await import("./modals.js");
+  });
+
+  it("offers it for a note without pages, as the overview lists it", async () => {
+    // A native index entry: the media snapshot keeps types, no strokes or text
+    await modals.showEditNoteModal({
+      id: "n1",
+      title: "Plan",
+      pageFormat: { size: "letter", orientation: "landscape" },
+      media: [{ id: "i1", type: "image" }],
+    });
+    expect(document.getElementById("note-page-size").value).toBe("letter");
+    expect(document.getElementById("note-page-orientation").value).toBe("landscape");
+  });
+
+  it("leaves it out for a note with PDF pages: the pages decide", async () => {
+    await modals.showEditNoteModal({
+      id: "n1",
+      title: "Paper",
+      media: [{ id: "p1", type: "pdf-page" }],
+    });
+    expect(document.getElementById("note-title")).not.toBeNull();
+    expect(document.getElementById("note-page-size")).toBeNull();
+  });
+
+  it("opens at once, so a double click shows one dialog", () => {
+    const note = { id: "n1", title: "Plan", media: [] };
+    modals.showEditNoteModal(note);
+    modals.showEditNoteModal(note);
+    expect(document.querySelectorAll("#note-title")).toHaveLength(1);
+  });
+});

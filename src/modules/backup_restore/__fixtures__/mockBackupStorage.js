@@ -31,11 +31,13 @@ export function createStorageMock() {
     notes: new Map(),
     notebooks: new Map(),
     files: new Map(),
+    failingFiles: new Map(), // id -> the error getFile throws for it
     settings: new Map(),
     reset() {
       store.notes.clear();
       store.notebooks.clear();
       store.files.clear();
+      store.failingFiles.clear();
       store.settings.clear();
     },
     seedNote(note) {
@@ -46,6 +48,21 @@ export function createStorageMock() {
     },
     seedFile(id, blob) {
       store.files.set(id, blob);
+    },
+    /** A file getFile cannot read: encrypted with another key (as storage.js's CryptoError) */
+    seedUnreadableFile(id) {
+      store.failingFiles.set(
+        id,
+        Object.assign(new Error("Wrong key, or the data was changed"), {
+          name: "CryptoError",
+          code: "decrypt_failed",
+        }),
+      );
+    },
+    /** Files getFile cannot read because the app is locked */
+    lockFiles(ids) {
+      for (const id of ids)
+        store.failingFiles.set(id, new Error("App is locked - cannot access encryption key"));
     },
   };
 
@@ -110,7 +127,11 @@ export function createStorageMock() {
       store.files.set(fileId, blob);
       return fileId;
     }),
-    getFile: vi.fn(async (id) => store.files.get(id) ?? null),
+    getFile: vi.fn(async (id) => {
+      if (store.failingFiles.has(id)) throw store.failingFiles.get(id);
+      return store.files.get(id) ?? null;
+    }),
+    isUnreadableFileError: (error) => error?.name === "CryptoError",
     checkFileExists: vi.fn(async (id) => store.files.has(id)),
     getFileStats: vi.fn(async () => {
       let bytes = 0;

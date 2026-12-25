@@ -1118,6 +1118,24 @@ describe("media operations (WebDAV)", () => {
     expect(url).toBeNull();
   });
 
+  it("missingNoteMedia names the files the note's folder lacks, each once, in order", async () => {
+    await storage.saveMediaForNote(new Blob(["x"], { type: "image/png" }), "have", "n1", "nb-a");
+
+    const missing = await storage.missingNoteMedia("n1", "nb-a", [
+      "new2",
+      "have",
+      null,
+      "new1",
+      "new2",
+    ]);
+
+    expect(missing).toEqual(["new2", "new1"]);
+  });
+
+  it("missingNoteMedia counts every file as missing when the folder does not exist", async () => {
+    expect(await storage.missingNoteMedia("n-none", "nb-a", ["f1", "f2"])).toEqual(["f1", "f2"]);
+  });
+
   it("cleanupNoteMedia removes cache entries for deleted files (checkFileExists reflects it)", async () => {
     await storage.saveMediaForNote(new Blob(["x"], { type: "image/png" }), "keep2", "n1", "nb-a");
     await storage.saveMediaForNote(new Blob(["y"], { type: "image/png" }), "orphan2", "n1", "nb-a");
@@ -1197,7 +1215,14 @@ describe("settings and stub APIs (WebDAV)", () => {
     await expect(storage.setStorageVersion()).resolves.toBeUndefined();
     expect(await storage.isLocalEncryptionEnabled()).toBe(false);
     expect(await storage.fixCorruptedNotes()).toEqual({ fixed: 0 });
-    await expect(storage.migrateNotesToEncrypted()).resolves.toBeUndefined();
+    expect(await storage.listPdfFileIds()).toEqual([]);
+    expect(await storage.listStoredNoteIds()).toEqual([]);
+    expect(await storage.listStoredFileIds()).toEqual([]);
+    expect(await storage.convertNoteEncryption("n")).toBe("unchanged");
+    expect(await storage.listStoredNotebookIds()).toEqual([]);
+    expect(await storage.convertNotebookEncryption("nb")).toBe("unchanged");
+    expect(await storage.convertFileEncryption("f")).toBe("unchanged");
+    expect(await storage.deleteUnreadableFiles()).toBe(0);
     await expect(storage.updateNoteEtag()).resolves.toBeUndefined();
     expect(await storage.getAllNotesForSync()).toEqual([]);
     expect(await storage.getAllNoteMetadataForSync()).toEqual([]);

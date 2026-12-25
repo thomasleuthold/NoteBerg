@@ -231,6 +231,8 @@ export async function getRenderedMedia(item, scale = 1.0, options = {}) {
   }
 
   const renderPromise = (async () => {
+    // A blank page has no file (pdf_pages_design.md §6): nothing to render
+    if (item.type === "pdf-page" && item.blank) return null;
     if (item.type === "pdf-page") {
       return await renderPdfPage(item, effectiveScale, invert);
     }

@@ -8,8 +8,22 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sharing, nextcloud, storage } = vi.hoisted(() => ({
+const { sharing, nextcloud, storage, slot } = vi.hoisted(() => ({
   sharing: { enabled: false },
+  // The one sync slot (sync.js runExclusiveSync): a full sync, a provider switch
+  // and this note's sync each run alone in it; whoever finds it taken gets null
+  slot: {
+    busy: false,
+    async run(fn) {
+      if (slot.busy) return null;
+      slot.busy = true;
+      try {
+        return await fn();
+      } finally {
+        slot.busy = false;
+      }
+    },
+  },
   nextcloud: {
     isAuthenticated: vi.fn(),
     remoteFileEtag: vi.fn(),
@@ -21,10 +35,14 @@ const { sharing, nextcloud, storage } = vi.hoisted(() => ({
   storage: { getNoteIndex: vi.fn(), isLocalEncryptionEnabled: vi.fn() },
 }));
 
-vi.mock("./sharing/enabled.js", () => ({ isSharingEnabled: () => sharing.enabled }));
+vi.mock("./sharing/enabled.js", () => ({
+  isSharingEnabled: () => sharing.enabled,
+  // the provider registry installs its sharing gate here when it loads
+  setProviderAllowsSharing: vi.fn(),
+}));
 vi.mock("./autoSync.js", () => ({ isAutoSyncSuspended: () => false }));
 vi.mock("../utils/perfMonitor.js", () => ({ perfAsync: (_name, fn) => fn() }));
-vi.mock("./sync.js", () => ({ runExclusiveSync: (fn) => fn() }));
+vi.mock("./sync.js", () => ({ runExclusiveSync: (fn) => slot.run(fn) }));
 vi.mock("./storagePaths.js", () => ({
   getNotePath: (noteId) => `/notes/${noteId}.json`,
   getNoteMediaFolder: () => "/media",
@@ -47,6 +65,7 @@ const sync = (ask) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  slot.busy = false;
   sharing.enabled = true;
   nextcloud.isAuthenticated.mockResolvedValue(true);
   nextcloud.remoteFileEtag.mockResolvedValue("e2");
@@ -92,5 +111,51 @@ describe("the open note's own sync, part of the sharing preview", () => {
     nextcloud.downloadNoteText.mockResolvedValue({ content: null, etag: null });
     const ask = vi.fn().mockResolvedValueOnce({ action: "need-remote" });
     expect(await sync(ask)).toMatchObject({ outcome: "full" });
+  });
+});
+
+// Review 2026-12-02, #1: the sign-in check ran before the slot was taken, so a
+// provider switch could finish meanwhile and the note be synced with the new provider
+describe("the slot it shares with full syncs and provider switches", () => {
+  it("is held while the sign-in is checked, so a provider switch cannot run meanwhile", async () => {
+    let signIn;
+    nextcloud.isAuthenticated.mockImplementation(() => new Promise((r) => (signIn = r)));
+    const ask = vi.fn(async () => ({ action: "none" }));
+    const syncing = sync(ask);
+    await vi.waitFor(() => expect(nextcloud.isAuthenticated).toHaveBeenCalled());
+
+    const switchWork = vi.fn(async () => true);
+    expect(await slot.run(switchWork)).toBeNull();
+    expect(switchWork).not.toHaveBeenCalled();
+
+    signIn(true);
+    expect(await syncing).toEqual({ outcome: "unchanged" });
+  });
+
+  it("when taken, defers without asking for the sign-in or the server", async () => {
+    slot.busy = true;
+    const ask = vi.fn();
+    expect(await sync(ask)).toEqual({ outcome: "deferred" });
+    expect(nextcloud.isAuthenticated).not.toHaveBeenCalled();
+    expect(nextcloud.remoteFileEtag).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("is looked at again once held: sharing gone by then (e.g. another provider) means nothing is synced", async () => {
+    // Sharing is in effect when the sync is asked for, and gone once it is signed in
+    nextcloud.isAuthenticated.mockImplementation(async () => {
+      sharing.enabled = false;
+      return true;
+    });
+    const ask = vi.fn();
+    expect(await sync(ask)).toEqual({ outcome: "skipped" });
+    expect(nextcloud.remoteFileEtag).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("is given back when nobody is signed in", async () => {
+    nextcloud.isAuthenticated.mockResolvedValue(false);
+    expect(await sync(vi.fn())).toEqual({ outcome: "skipped" });
+    expect(slot.busy).toBe(false);
   });
 });

@@ -4,12 +4,14 @@
  */
 
 import { t } from "../i18n/index.js";
+import { normalizeFormat } from "../modules/pageGeometry.js";
 import { engineDisplayName } from "../modules/recognition/recognitionService.js";
 import { canManage } from "../modules/sharing/sharePermissions.js";
 import { ShareRestrictedError } from "../modules/sharing/shareRestrictions.js";
 import { createNote, createNotebook, updateNote, updateNotebook } from "../modules/storage.js";
 import { inReadingOrder } from "../modules/textBoxes.js";
 import { escapeHtml } from "../utils/escapeHtml.js";
+import { focusSoon } from "../utils/focusSoon.js";
 import { safeNotebookColor } from "../utils/notebookColor.js";
 import { sanitizeNoteHtml } from "../utils/sanitizeHtml.js";
 
@@ -151,10 +153,8 @@ function showModal(title, content, onConfirm, confirmLabel) {
   });
 
   // Focus first input
-  setTimeout(() => {
-    const firstInput = overlay.querySelector("input");
-    if (firstInput) firstInput.focus();
-  }, 100);
+  const firstInput = overlay.querySelector("input");
+  if (firstInput) focusSoon(firstInput);
 }
 
 /**
@@ -261,9 +261,7 @@ export function showConfirmDialog(title, message, confirmText, confirmClass = "b
 
     // Focus the safe default button so ENTER/SPACE activate it and it is clearly
     // highlighted: Cancel for harmful actions, Confirm otherwise.
-    setTimeout(() => {
-      (isHarmful ? cancelBtn : confirmBtn).focus();
-    }, 100);
+    focusSoon(isHarmful ? cancelBtn : confirmBtn);
   });
 }
 
@@ -423,7 +421,7 @@ export function showRecognitionOptionsDialog(info = {}) {
     // and the user arrived here by asking for it. Unless the allowance is
     // already gone, in which case Start is disabled and Cancel is the only
     // live action.
-    setTimeout(() => (quotaExhausted ? cancelBtn : confirmBtn).focus(), 100);
+    focusSoon(quotaExhausted ? cancelBtn : confirmBtn);
   });
 }
 
@@ -494,7 +492,7 @@ export function showAlertDialog(title, message, buttonText) {
     document.addEventListener("keydown", handleKey);
 
     // Focus the OK button so ENTER/SPACE dismiss it.
-    setTimeout(() => confirmBtn.focus(), 100);
+    focusSoon(confirmBtn);
   });
 }
 
@@ -724,8 +722,33 @@ export async function showCreateNoteModal(notebookId = null) {
  * Show edit note modal (pre-filled with existing title)
  * @param {Object} note - Note object to edit
  */
-export function showEditNoteModal(note) {
+export async function showEditNoteModal(note) {
   const escapedTitle = (note.title || "").replace(/"/g, "&quot;");
+  // The page format of a note without a PDF (pdf_pages_design.md §8): shown only
+  // while it has no pages; with a PDF the pages decide. Read from the note as
+  // the overview lists it (native: the index, whose media snapshot keeps each
+  // item's type; Nextcloud app: the note file), not the whole note again
+  const hasPages = (note.media ?? []).some((m) => m?.type === "pdf-page");
+  const format = normalizeFormat(note.pageFormat);
+  const option = (value, label, current) =>
+    `<option value="${value}"${value === current ? " selected" : ""}>${escapeHtml(label)}</option>`;
+  const formatField = !hasPages
+    ? `
+    <div class="form-field">
+      <span class="form-label">${t("canvas.pages.formatLabel")}</span>
+      <div class="form-row">
+        <select id="note-page-size" class="form-input" aria-label="${escapeHtml(t("canvas.pages.size"))}">
+          ${option("a4", t("canvas.pages.sizeA4"), format.size)}
+          ${option("letter", t("canvas.pages.sizeLetter"), format.size)}
+        </select>
+        <select id="note-page-orientation" class="form-input" aria-label="${escapeHtml(t("canvas.pages.orientation"))}">
+          ${option("portrait", t("canvas.pages.portrait"), format.orientation)}
+          ${option("landscape", t("canvas.pages.landscape"), format.orientation)}
+        </select>
+      </div>
+      <p class="form-hint">${escapeHtml(t("canvas.pages.formatHelp"))}</p>
+    </div>`
+    : "";
 
   const content = `
     <div class="form-field">
@@ -738,7 +761,7 @@ export function showEditNoteModal(note) {
         placeholder="${t("modals.createNote.titlePlaceholder")}"
         required
       />
-    </div>
+    </div>${formatField}
   `;
 
   showModal(
@@ -752,7 +775,21 @@ export function showEditNoteModal(note) {
         throw new Error(t("modals.errors.titleRequired"));
       }
 
-      await updateNote(note.id, { title });
+      const updates = { title };
+      const sizeInput = document.getElementById("note-page-size");
+      if (sizeInput) {
+        const chosen = normalizeFormat({
+          size: sizeInput.value,
+          orientation: document.getElementById("note-page-orientation")?.value,
+        });
+        // Written only when it changed: an unchanged field gets no new stamp
+        if (chosen.size !== format.size || chosen.orientation !== format.orientation) {
+          // A4 portrait is the default: stored as absent, as notes without the field
+          updates.pageFormat =
+            chosen.size === "a4" && chosen.orientation === "portrait" ? null : chosen;
+        }
+      }
+      await updateNote(note.id, updates);
 
       window.dispatchEvent(
         new CustomEvent("datachange", {
@@ -834,7 +871,7 @@ export function showNoteInfoModal(note) {
   document.addEventListener("keydown", handleKey);
 
   // Focus the footer close button so ENTER/SPACE dismiss it.
-  setTimeout(() => closeBtnFooter.focus(), 100);
+  focusSoon(closeBtnFooter);
 }
 
 /**
@@ -934,7 +971,7 @@ export function showPasswordPrompt(title, message) {
     passwordInput.addEventListener("keydown", handleEnter);
 
     // Focus password input
-    setTimeout(() => passwordInput.focus(), 100);
+    focusSoon(passwordInput);
   });
 }
 
@@ -1026,10 +1063,7 @@ export function showTextPrompt(title, message, placeholder = "", defaultValue = 
     };
     textInput.addEventListener("keydown", handleEnter);
 
-    setTimeout(() => {
-      textInput.focus();
-      textInput.select();
-    }, 100);
+    focusSoon(textInput, { select: true });
   });
 }
 
@@ -1431,7 +1465,7 @@ export function showRecognizedTextModal(recognition) {
 
   // Focus the text, not a button: reading and selecting is the point of this
   // dialog, and it makes the field immediately scrollable by keyboard.
-  setTimeout(() => field.focus(), 100);
+  focusSoon(field);
 
   /**
    * Copy the field's contents to the system clipboard, confirming visibly.

@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../i18n/index.js", () => ({
   t: (key, opts) => (opts ? `${key}${JSON.stringify(opts)}` : key),
 }));
-vi.mock("../modules/pdfManager.js", () => ({ extractPdfText: vi.fn() }));
+vi.mock("./searchTab.js", () => ({ renderSearchTab: vi.fn() }));
 vi.mock("../modules/router.js", () => ({ navigateTo: vi.fn() }));
 vi.mock("../modules/displayPrefs.js", () => ({ getCardSize: () => "medium" }));
 vi.mock("../utils/icons.js", () => ({ getIcon: vi.fn(() => "") }));

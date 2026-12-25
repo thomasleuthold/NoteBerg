@@ -125,6 +125,37 @@ describe("NoteToolbar", () => {
     expect(eraserBtn.classList.contains("note-canvas-toolbar__button--active")).toBe(true);
   });
 
+  it("toggles the scratch-out eraser, striking its icon through when off", () => {
+    const onScratchOutChange = vi.fn();
+    toolbar.onScratchOutChange = onScratchOutChange;
+    const btn = screen.getByTitle("toolbar.penDialog.scratchOutOn");
+    const onIcon = btn.innerHTML;
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(btn);
+    expect(onScratchOutChange).toHaveBeenLastCalledWith(false);
+    expect(btn.title).toBe("toolbar.penDialog.scratchOutOff");
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
+    expect(btn.innerHTML).not.toBe(onIcon);
+
+    fireEvent.click(btn);
+    expect(onScratchOutChange).toHaveBeenLastCalledWith(true);
+    expect(btn.innerHTML).toBe(onIcon);
+  });
+
+  it("disables the scratch-out toggle while a marker is selected", () => {
+    const btn = screen.getByTitle("toolbar.penDialog.scratchOutOn");
+    const presets = container.querySelectorAll(".note-canvas-toolbar__preset-btn");
+    expect(btn.disabled).toBe(false);
+    fireEvent.click(presets[2]); // marker
+    expect(btn.disabled).toBe(true);
+    fireEvent.click(presets[0]);
+    expect(btn.disabled).toBe(false);
+
+    toolbar.setPenSettings({ type: "marker" });
+    expect(btn.disabled).toBe(true);
+  });
+
   it("renders pen presets", () => {
     const presetBtns = container.querySelectorAll(".note-canvas-toolbar__preset-btn");
     expect(presetBtns.length).toBe(4);

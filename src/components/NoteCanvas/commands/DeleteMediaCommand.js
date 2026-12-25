@@ -91,6 +91,11 @@ export class DeleteMediaCommand {
     noteCanvas._renderPdfControls();
   }
 
+  /** Files an undo brings back: kept while the note is open (pdf_pages_design.md D12). */
+  referencedFileIds() {
+    return [...this.deletedItems.map((item) => item.fileId), this.pdfSourceFileId].filter(Boolean);
+  }
+
   cleanup() {
     // No resources to clean up
     // Binary files remain in storage

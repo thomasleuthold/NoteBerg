@@ -6,6 +6,8 @@
  * after `vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }))`.
  */
 
+import { blobBytes } from "../sync_providers/utils.js";
+
 // Virtual path prefix under which chunked-upload sessions are stored. Not a
 // real WebDAV path — see _parseUrl.
 const UPLOADS_PREFIX = "/__uploads__";
@@ -18,6 +20,14 @@ const PERM_CREATE = 4;
 const PERM_DELETE = 8;
 
 const encodePath = (p) => p.split("/").map(encodeURIComponent).join("/");
+
+/** The Date a request's X-OC-Mtime header (epoch seconds, any header case) asks for, or null. */
+function ocMtimeOf(headers = {}) {
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === "x-oc-mtime");
+  const seconds = key ? Number(headers[key]) : Number.NaN;
+  return Number.isFinite(seconds) ? new Date(seconds * 1000) : null;
+}
+
 const forbidden = () => ({
   ok: false,
   status: 403,
@@ -466,22 +476,33 @@ export class MockWebDAVServer {
       // Bodies arrive as strings (JSON) or Blobs (media, incl. upload chunks).
       // Blobs are read to text so stored content is comparable and chunked
       // uploads can be reassembled by plain concatenation on MOVE.
-      const content =
-        typeof Blob !== "undefined" && options.body instanceof Blob
-          ? await options.body.text()
-          : options.body;
+      // A real server keeps the exact bytes: `bytes` carries them for a Blob body
+      // (`content` is only its text reading, for tests that look at text).
+      const isBlob = typeof Blob !== "undefined" && options.body instanceof Blob;
+      const content = isBlob ? await options.body.text() : options.body;
+      const bytes = isBlob ? await blobBytes(options.body) : undefined;
       const etag = this._generateEtag();
+      // Nextcloud sets the stored mtime from X-OC-Mtime (epoch seconds) and says so
+      const ocMtime = ocMtimeOf(headers);
       this.files.set(path, {
         isCollection: false,
         content,
-        mtime: new Date(),
+        ...(bytes ? { bytes } : {}),
+        mtime: ocMtime ?? new Date(),
         etag,
       });
 
       return {
         ok: true,
         status: existing ? 204 : 201,
-        headers: { get: (name) => (name.toLowerCase() === "etag" ? `"${etag}"` : null) },
+        headers: {
+          get: (name) => {
+            const key = name.toLowerCase();
+            if (key === "etag") return `"${etag}"`;
+            if (key === "x-oc-mtime" && ocMtime) return "accepted";
+            return null;
+          },
+        },
         text: async () => "",
       };
     }
@@ -497,7 +518,7 @@ export class MockWebDAVServer {
       // A real Response exposes the whole body-reading surface, and a real
       // WebDAV GET always carries Content-Length — the sync's in-flight memory
       // budget reads that header to size large media downloads.
-      const bodyBytes = new TextEncoder().encode(file.content);
+      const bodyBytes = file.bytes ?? new TextEncoder().encode(file.content);
       return {
         ok: true,
         status: 200,
@@ -540,7 +561,12 @@ export class MockWebDAVServer {
         '<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">';
 
       const addItem = (p, f, ownerId = this.reportedOwnerId ?? this.userId) => {
-        const href = this.rootPath + p.split("/").map(encodeURIComponent).join("/");
+        // Nextcloud ends the href of every collection with a slash; clients rely on it
+        // to tell the queried folder itself from its children
+        const href =
+          this.rootPath +
+          p.split("/").map(encodeURIComponent).join("/") +
+          (f.isCollection && !p.endsWith("/") ? "/" : "");
         const mtime = f.mtime instanceof Date ? f.mtime : new Date();
         const type = f.isCollection ? "<d:collection/>" : "";
         xml += `
@@ -636,16 +662,30 @@ export class MockWebDAVServer {
       for (const [chunkPath, chunkFile] of this.files.entries()) {
         if (chunkPath.startsWith(chunkPrefix) && !chunkFile.isCollection) {
           const name = chunkPath.substring(chunkPrefix.length);
-          if (/^\d+$/.test(name)) chunks.push({ index: Number(name), content: chunkFile.content });
+          if (/^\d+$/.test(name)) {
+            chunks.push({
+              index: Number(name),
+              content: chunkFile.content,
+              bytes: chunkFile.bytes ?? new TextEncoder().encode(chunkFile.content ?? ""),
+            });
+          }
         }
       }
       chunks.sort((a, b) => a.index - b.index);
+
+      const assembled = new Uint8Array(chunks.reduce((n, c) => n + c.bytes.byteLength, 0));
+      let offset = 0;
+      for (const c of chunks) {
+        assembled.set(c.bytes, offset);
+        offset += c.bytes.byteLength;
+      }
 
       const etag = dest.server._generateEtag();
       dest.files.set(dest.path, {
         isCollection: false,
         content: chunks.map((c) => c.content).join(""),
-        mtime: new Date(),
+        bytes: assembled,
+        mtime: ocMtimeOf(headers) ?? new Date(),
         etag,
       });
 

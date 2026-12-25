@@ -1,19 +1,21 @@
-//! Output encoders for native recording on Windows.
+//! Output encoders for native recording on Windows and Linux.
 //!
-//! Windows only, and gated as such in lib.rs: `hound` is a Windows-target
-//! dependency and these encoders serve the cpal capture path. Android encodes
-//! in Kotlin with MediaCodec/MediaMuxer and never reaches this module.
+//! Gated to those two in lib.rs: these encoders serve the cpal capture path.
+//! Android encodes in Kotlin with MediaCodec/MediaMuxer and never reaches this
+//! module.
 //!
 //! Two implementations behind one trait:
-//!   - [`AacEncoder`] — Media Foundation `IMFSinkWriter` writing AAC-LC in MP4.
+//!   - `AacEncoder` (Windows) — Media Foundation `IMFSinkWriter` writing AAC-LC in MP4.
 //!     48 kHz mono at 96 kbps (the MF encoder's floor) is ~43 MB/hour, against
 //!     ~691 MB/hour for the 48 kHz stereo WAV this replaces.
 //!   - [`WavEncoder`] — the previous `hound` path, kept as a fallback for
 //!     Windows N editions and any other system without the Media Feature Pack,
-//!     where every MF call fails at startup.
+//!     where every MF call fails at startup. The only encoder on Linux, which
+//!     has no AAC encoder that can be relied on to be installed; 44.1 kHz mono
+//!     is ~318 MB/hour.
 //!
-//! The caller picks with [`create_encoder`], which tries AAC and falls back
-//! silently. Both take i16 mono samples at the capture rate.
+//! The caller picks with [`create_encoder`], which on Windows tries AAC and
+//! falls back silently. Both take i16 mono samples at the capture rate.
 
 use std::path::{Path, PathBuf};
 
@@ -63,6 +65,7 @@ impl Encoder for WavEncoder {
 
 // ── AAC via Media Foundation ─────────────────────────────────────────────────
 
+#[cfg(target_os = "windows")]
 mod mf {
     use super::Encoder;
     use std::path::Path;
@@ -269,6 +272,7 @@ mod mf {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub use mf::AacEncoder;
 
 /// Build the best available encoder for `base_path` (given without extension).
@@ -276,6 +280,7 @@ pub use mf::AacEncoder;
 /// Prefers AAC/MP4; falls back to WAV when Media Foundation is unavailable, as
 /// on Windows N editions without the Media Feature Pack. The returned path
 /// carries the extension that was actually used.
+#[cfg(target_os = "windows")]
 pub fn create_encoder(
     base_path: &Path,
     sample_rate: u32,
@@ -284,7 +289,7 @@ pub fn create_encoder(
     match AacEncoder::new(&aac_path, sample_rate) {
         Ok(enc) => Ok((Box::new(enc), aac_path)),
         Err(e) => {
-            eprintln!("[WinAudio] AAC encoder unavailable ({e}); falling back to WAV");
+            eprintln!("[DesktopAudio] AAC encoder unavailable ({e}); falling back to WAV");
             // A partial .m4a may exist if the failure came after file creation.
             let _ = std::fs::remove_file(&aac_path);
             let wav_path = base_path.with_extension("wav");
@@ -292,6 +297,17 @@ pub fn create_encoder(
             Ok((Box::new(enc), wav_path))
         }
     }
+}
+
+/// Build the encoder for `base_path` (given without extension): always WAV.
+#[cfg(not(target_os = "windows"))]
+pub fn create_encoder(
+    base_path: &Path,
+    sample_rate: u32,
+) -> Result<(Box<dyn Encoder>, PathBuf), String> {
+    let wav_path = base_path.with_extension("wav");
+    let enc = WavEncoder::new(&wav_path, sample_rate)?;
+    Ok((Box::new(enc), wav_path))
 }
 
 #[cfg(test)]
@@ -325,6 +341,7 @@ mod tests {
     // Guards the real Media Foundation path specifically: the fallback test
     // above passes either way, so without this a silently-broken AAC encoder
     // would look green on a machine that has MF.
+    #[cfg(target_os = "windows")]
     #[test]
     fn aac_encoder_produces_a_valid_mp4() {
         let path = temp_base("aac").with_extension("m4a");

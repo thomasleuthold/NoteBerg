@@ -128,6 +128,25 @@ function getHighlighterOnlyIcon(_size = 24) {
   </svg>`;
 }
 
+/**
+ * Generate scratch-out icon SVG (a back-and-forth scribble), struck through
+ * when the gesture is off
+ * @param {boolean} enabled
+ * @returns {string}
+ */
+function getScratchOutIcon(enabled) {
+  // The wide line in the button's background colour keeps the strike-through
+  // from merging with the scribble.
+  const strike = enabled
+    ? ""
+    : `<path d="M3 3 21 21" stroke="var(--bg-secondary, #f5f5f5)" stroke-width="5"/>
+    <path d="M3 3 21 21"/>`;
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 14 8 4 8 19 14 4 14 19 20 4 21 17"/>
+    ${strike}
+  </svg>`;
+}
+
 export class NoteToolbar {
   /**
    * @param {HTMLElement} container - Container to append toolbar to
@@ -141,6 +160,8 @@ export class NoteToolbar {
    * @param {Function} options.onUndo - Callback for undo action
    * @param {Function} options.onRedo - Callback for redo action
    * @param {Function} options.onEraserSettingsChange - Callback ({ eraserMode, eraserSize, eraserHighlighterOnly }) => void
+   * @param {boolean} [options.scratchOutEnabled=true] - Whether scribbling over ink in draw mode erases it
+   * @param {Function} options.onScratchOutChange - Callback (enabled) => void
    * @param {boolean} [options.canEdit=true] - false offers only viewing: no drawing, text, insert,
    *   undo/redo, background or recognition tools (a read-only shared notebook)
    * @param {boolean} [options.canManage=true] - false removes deleting the note (any shared notebook)
@@ -181,6 +202,11 @@ export class NoteToolbar {
     this.eraserSize = 20;
     this.eraserHighlighterOnly = false;
 
+    // Scratch-out: scribbling over ink with the pen erases it
+    this.scratchOutEnabled = options.scratchOutEnabled ?? true;
+    this.onScratchOutChange = options.onScratchOutChange || (() => {});
+    this.scratchOutBtn = null;
+
     // Presets state
     this.penPresets = options.penPresets;
     this.onPresetChange = options.onPresetChange || (() => {});
@@ -194,6 +220,7 @@ export class NoteToolbar {
 
     // Bind methods
     this._handleDocumentPointerDown = this._handleDocumentPointerDown.bind(this);
+    this._fitPenDialog = this._fitPenDialog.bind(this);
 
     this._createDOM();
   }
@@ -585,6 +612,7 @@ export class NoteToolbar {
         this._updatePenIconColor();
         this._notifyPenSettingsChange();
         this._updatePresetActiveStates();
+        this._updateScratchOutBtn();
         if (this.isExpanded) {
           this._updateSettingsUI();
         }
@@ -629,6 +657,22 @@ export class NoteToolbar {
       presetsCol.appendChild(row);
     });
 
+    const separator = document.createElement("div");
+    separator.className = "note-canvas-toolbar__eraser-dialog-separator";
+    presetsCol.appendChild(separator);
+
+    // Scratch-out toggle
+    this.scratchOutBtn = document.createElement("button");
+    this.scratchOutBtn.className = "note-canvas-toolbar__scratch-out-btn";
+    this.scratchOutBtn.onclick = (e) => {
+      e.stopPropagation();
+      this.scratchOutEnabled = !this.scratchOutEnabled;
+      this._updateScratchOutBtn();
+      this.onScratchOutChange(this.scratchOutEnabled);
+    };
+    this._updateScratchOutBtn();
+    presetsCol.appendChild(this.scratchOutBtn);
+
     this.penSettingsDialog.appendChild(presetsCol);
 
     // 2. Settings Column (Only if expanded)
@@ -639,6 +683,22 @@ export class NoteToolbar {
       this.penSettingsDialog.appendChild(settingsCol);
       this._setupPenDialogListeners();
     }
+  }
+
+  /**
+   * Show whether scratch-out is on. The gesture never applies to markers, so
+   * the button is disabled while one is selected.
+   * @private
+   */
+  _updateScratchOutBtn() {
+    const btn = this.scratchOutBtn;
+    if (!btn) return;
+    const enabled = this.scratchOutEnabled;
+    btn.innerHTML = getScratchOutIcon(enabled);
+    btn.title = t(enabled ? "toolbar.penDialog.scratchOutOn" : "toolbar.penDialog.scratchOutOff");
+    btn.setAttribute("aria-pressed", String(enabled));
+    btn.classList.toggle("note-canvas-toolbar__scratch-out-btn--active", enabled);
+    btn.disabled = this.penType === "marker";
   }
 
   /**
@@ -1173,6 +1233,21 @@ export class NoteToolbar {
 
     this.penSettingsDialog.classList.add("note-canvas-toolbar__pen-dialog--open");
     document.addEventListener("pointerdown", this._handleDocumentPointerDown);
+    this._fitPenDialog();
+    window.addEventListener("resize", this._fitPenDialog);
+  }
+
+  /**
+   * Limit the pen dialog to the space below the toolbar; what does not fit (a
+   * phone in landscape) is reached by scrolling it.
+   * @private
+   */
+  _fitPenDialog() {
+    const editor = this.container.closest(".note-canvas");
+    if (!editor || !this.penSettingsDialog) return;
+    const space =
+      editor.getBoundingClientRect().bottom - this.penSettingsDialog.getBoundingClientRect().top;
+    this.penSettingsDialog.style.maxHeight = space > 0 ? `${space}px` : "";
   }
 
   /**
@@ -1181,6 +1256,7 @@ export class NoteToolbar {
    */
   _closePenDialog() {
     this.penSettingsDialog.classList.remove("note-canvas-toolbar__pen-dialog--open");
+    window.removeEventListener("resize", this._fitPenDialog);
     document.removeEventListener("pointerdown", this._handleDocumentPointerDown);
   }
 
@@ -1362,6 +1438,7 @@ export class NoteToolbar {
 
     if (settings.type !== undefined) {
       this.penType = settings.type;
+      this._updateScratchOutBtn();
     }
   }
 
@@ -1420,6 +1497,7 @@ export class NoteToolbar {
 
   destroy() {
     document.removeEventListener("pointerdown", this._handleDocumentPointerDown);
+    window.removeEventListener("resize", this._fitPenDialog);
 
     if (this.element?.parentNode) {
       this.element.parentNode.removeChild(this.element);

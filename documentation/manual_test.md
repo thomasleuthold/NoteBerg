@@ -7,35 +7,35 @@ The smallest manual pass that covers what the automated tests cannot reach. It i
 | Suite | Runs | Cannot see |
 |---|---|---|
 | vitest (102 files) | JS logic in jsdom; `invoke`, WebDAV, AI backends mocked | Real Tauri commands, real servers, real hardware, real rendering |
-| Playwright e2e (`e2e/`) | Built bundle in Edge with Tauri faked: real canvas, pdf.js, IndexedDB, clipboard, pen/touch input via CDP, a fake webcam feed | Anything native: Rust/Kotlin, OS dialogs and permission prompts, the real keychain, Android WebView behaviour |
-| Rust `cargo test` | Desktop build of `backup.rs`, `mcp.rs`, `audio_dsp.rs`, `audio_encoder.rs` | Every `#[cfg(target_os = "android")]` / `#[cfg(windows)]` command body, file dialogs, keyring, sidecar |
-| Kotlin unit tests | `AudioDspTest.kt` only | All Tauri plugins (`BackupFile`, `PdfSave`, `DeviceKey`, `StatusBar`, `AudioRecorder`) and `MainActivity` |
+| Playwright e2e (`just test-e2e`) | Built bundle in Edge (Chromium on Linux) with Tauri faked: real canvas, pdf.js, IndexedDB, clipboard, pen/touch input via CDP, a fake webcam feed | Anything native: Rust/Kotlin, OS dialogs and permission prompts, the real keychain, Android WebView behaviour |
+| Rust `cargo test` (`just test-rust`) | Desktop build of `backup.rs`, `mcp.rs`, `audio_dsp.rs`, `audio_encoder.rs` | Every `#[cfg(target_os = "android")]` / `#[cfg(windows)]` command body, file dialogs, keyring, sidecar |
+| Kotlin unit tests (`just test-android`) | `AudioDspTest.kt` only | All Tauri plugins (`BackupFile`, `PdfSave`, `DeviceKey`, `StatusBar`, `AudioRecorder`) and `MainActivity` |
 | `just test-php` | `resolveUrl`, `buildHeaders`, `readApiKey`, `EndpointPolicy` | The proxied HTTP round trip, admin page, usage counting |
 
 So this pass targets: **native plugins and commands**, **OS dialogs and permission prompts**, **real input hardware**, **real servers** (Nextcloud, AI endpoints), and **app lifecycle**.
 
-### Moved to Playwright
+### Covered by Playwright
 
-These were manual steps. The browser half of each now runs in `e2e/`; any native remainder is still listed below.
+The browser part of these areas runs in `e2e/`; what needs native hardware or dialogs stays in the steps below.
 
-| Former step | Now | Native remainder kept here |
+| Area | Spec | Native part kept here |
 |---|---|---|
-| Pen pressure, pen-then-finger, pinch (2.1, 2.2) | `input.e2e.js` | 2.1: feel on real hardware |
-| Lasso move, undo/redo (2.3) | `canvas.e2e.js` | — |
-| Paste formatted text and images (3.2) | `text.e2e.js` | — |
-| Text boxes: create, type, move, resize, reload, toolbar, snapping, PDF pages, legacy main text, thumbnail (3.x) | `textBoxes.e2e.js`, `textCaret.e2e.js` | 3.2–3.7: real touch and pen, the on-screen keyboard, old clients, Firefox |
-| Insert image, insert PDF (4.1, 4.5) | `media.e2e.js` | 4.1: crop by touch; 4.4: a large PDF on Android |
-| Camera denied, document capture (4.2, 4.4) | `camera.e2e.js` | 4.2: Android's permission prompt; 4.3: a real phone camera |
-| PDF export content (5.1) | `media.e2e.js` | 5.1: the Windows save dialog |
-| Master password, unlock prompt (9.1, 9.2) | `security.e2e.js` | 9.1: the real keychain |
-| Backup cancel paths, encrypted round trip (11.x) | `backup.e2e.js` | Section 10: everything on Android; 10.7: Windows dialogs and zip interop |
-| Saving when the app is hidden and then killed (12.1) | `canvas.e2e.js` | 11.1: that the Android WebView reports the hide |
+| Pen pressure, pen-then-finger, pinch | `input.e2e.js` | 2.1: feel on real hardware |
+| Lasso move, undo/redo | `canvas.e2e.js` | — |
+| Paste formatted text and images | `text.e2e.js` | — |
+| Text boxes: create, type, move, resize, reload, toolbar, snapping, PDF pages, legacy main text, thumbnail | `textBoxes.e2e.js`, `textCaret.e2e.js` | 3.2–3.7: real touch and pen, the on-screen keyboard, old clients, Firefox |
+| Insert image, insert PDF | `media.e2e.js` | 4.1: crop by touch; 4.4: a large PDF on Android |
+| Camera denied, document capture | `camera.e2e.js` | 4.2: Android's permission prompt; 4.3: a real phone camera |
+| PDF export content | `media.e2e.js` | 5.1: the Windows save dialog |
+| Master password, unlock prompt | `security.e2e.js` | 9.1: the real keychain |
+| Backup cancel paths, encrypted round trip | `backup.e2e.js` | Section 10: everything on Android; 10.7: Windows dialogs and zip interop |
+| Saving when the app is hidden and then killed | `canvas.e2e.js` | 11.1: that the Android WebView reports the hide |
 
 ## How to use it
 
 - **★ = release smoke.** Run every ★ step before each release, on every platform listed for it.
 - Run a whole section when its code changed. See [When to run what](#when-to-run-what).
-- Platforms: **W** Windows app · **A** Android app · **N** Nextcloud app in a desktop browser.
+- Platforms: **W** Windows app · **A** Android app · **N** Nextcloud app in a desktop browser · **L** Linux app.
 
 ## Setup
 
@@ -88,6 +88,12 @@ These were manual steps. The browser half of each now runs in `e2e/`; any native
 | 4.3 | W | Insert › **Take Photo**. | The preview appears **without** a WebView permission prompt. | `grant_media_permissions` (WebView2) |
 | 4.4 | A | **Take Photo** › **Document** mode, pointed at the printed sheet. Switch between the cameras. Capture. | The rear camera is used. "Document detected" follows the sheet. The result is perspective-corrected and evenly lit. | Android WebView camera stack and real optics |
 | 4.5 ★ | A | Insert › **Insert PDF**: big.pdf. Scroll through all the pages. | Every page renders. Scrolling stays responsive. The app is not killed for memory. | Memory on a large file on a phone |
+| 4.6 ★ | A | Phone, portrait and landscape: open a note with big.pdf. Scroll; open the navigator; start a recording; enter fullscreen. Write near every page corner. | The page button follows the page in view and never covers the navigator toggle, the sound button, the fullscreen exit or the share-ended banner; it never stops ink at a page corner. | Floating page button placement on a real phone (pdf_pages_design.md §5.1) |
+| 4.7 ★ | A | On a note with big.pdf: page button › **Pages...**. Scroll the grid to the end; select several pages by tapping; **Delete**. | Thumbnails appear as they come into view, no stall, no memory kill. A page you wrote on stays as a blank page; the others go; a short message says how many. The dialog stays open; a double tap on a page closes it and goes there. Undo brings them all back. | Lazy thumbnails and delete on Android with a 400-page PDF |
+| 4.8 | W | On a note with a PDF: page button › **Add pages from PDF after this page**, another PDF, pick pages 2 and 4 (shift-click), **Add pages**. Export PDF. | The pages come in after the page; ink and boxes below move down with their pages. The export has the original pages of both files, in the note's order, and links between pages work. | Adding pages, multi-file export (pdf_pages_design.md §5.2, §7) |
+| 4.9 ★ | W+A | Same note open on both devices, synced. On one, delete an empty page; on the other, meanwhile, write on the page below it. Sync both. Then go offline on one, delete a page, and go online again. | The writing stays on its page on both devices. Offline, the delete runs at once with no message; back online, the next sync brings it to the other device. | Page operations synced around (D13), shift replay on another device |
+| 4.10 | W+A | An older app version opens a note with an added PDF and a blank page. | It shows the added pages; the blank page is an empty area. Updating fixes both. | Old clients (changelog note) |
+| 4.11 | N | Nextcloud app: on a note with a large PDF, move an image, then delete and undo a page. Reload. | Moving the image is instant (the PDF is not uploaded again). After the undo and reload, every page renders. | Media save uploads only missing files; D12 |
 
 ## 5. PDF export
 
@@ -103,10 +109,11 @@ These were manual steps. The browser half of each now runs in `e2e/`; any native
 | # | P | Steps | Expected | Covers |
 |---|---|---|---|---|
 | 6.1 ★ | A | On a fresh install, open the sound dialog › **New recording**. Deny the mic permission, then retry and allow it. | Deny gives a clear message. Allow starts recording, and the level meter moves when you speak. | `AudioRecorderPlugin.start`, permission callback |
-| 6.2 ★ | A W | Record about 1 minute: pause, resume, move the gain slider, then **Stop recording**. Play it back. | The pause gap is absent from the recording. The volume tracks the slider. Playback has no clicks, dropouts or pitch shift. The duration is right. | Native capture, DSP, AAC/WAV encoding, chunked file read (`native_audio_*`) |
+| 6.2 ★ | A W L | Record about 1 minute: pause, resume, move the gain slider, then **Stop recording**. Play it back. | The pause gap is absent from the recording. The volume tracks the slider. Playback has no clicks, dropouts or pitch shift. The duration is right. | Native capture, DSP, AAC/WAV encoding, chunked file read (`native_audio_*`) |
 | 6.3 | A | While recording, leave the device untouched for 2 minutes. | The screen stays on. The recording is uninterrupted. | `setKeepScreenOn`, audio focus (`MainActivity`) |
 | 6.4 | W | Record 10+ minutes with other CPU-heavy work running (a build, for example). | No clicks in playback. (A ring-buffer overrun is logged, never silent.) | MMCSS capture thread, ring buffer |
-| 6.5 | A W | Delete a recording. | It disappears and does not come back after restarting the app. | `native_audio_delete`, startup orphan sweep |
+| 6.5 | A W L | Delete a recording. | It disappears and does not come back after restarting the app. | `native_audio_delete`, startup orphan sweep |
+| 6.6 | L | Remove or disable every microphone, then start a recording. | Within about 5 seconds, a message says that no microphone was found. No recording starts. | `desktop_audio::start` on Linux |
 
 ## 7. Handwriting recognition
 
@@ -134,12 +141,25 @@ The sync unit tests use a mock WebDAV server. Real servers behave differently, f
 | # | P | Steps | Expected | Covers |
 |---|---|---|---|---|
 | 9.1 ★ | A W | Settings › Security: turn on local encryption and set a master password. Restart the app. | It opens **without** an unlock prompt (the password comes from the keychain), and notes open normally. Turning encryption on and the restart each take seconds, not tens of seconds. | Windows Credential Manager / Android Keystore round trip, PBKDF2 at real-device speed |
+| 9.2 ★ | A W L | With encryption **on** in the previous release and a note with a PDF, an image and a recording: make a backup, then update. Start the app, wait a minute, restart. | The PDF and image show, the recording plays, before and after the restart. In the browser tools (debug build), every record in the `files` store has `encrypted: true`. | Files of existing installations are encrypted, `localEncryption.js` |
+| 9.3 ★ | A W L | Switch encryption off and quickly on again; close the app at once. Start it, wait, open several notes. Switch off, wait, restart. | No note, PDF, image or recording is missing or unreadable at any point. | Resuming an interrupted conversion |
+| 9.4 | A W L | With encryption on: reset the master password. Open several notes. Then switch encryption on with a new password. | Everything stays readable after both. | Reset decrypts first |
+| 9.5 ★ | A | With big.pdf in a note, switch encryption on, then off. | The app is not killed for memory. The PDF opens after each. | Memory while converting a large file |
+
+## 9a. Search
+
+| # | P | Steps | Expected | Covers |
+|---|---|---|---|---|
+| 9a.1 ★ | A W L | Import big.pdf and search at once for a word on one of its last pages and in another note's title. Search again. | The title shows at once, with the progress above it; the PDF follows. Nothing in the list moves. The second search takes about a second on the PC, up to 3 s on the tablet. | `searchNotes.js`, `pdfText.js` |
+| 9a.2 ★ | A | Import big.pdf and write in another note immediately, for a minute. | Ink is as smooth as without the import. | `pdfTextIndexer.js` waits for the pen |
+| 9a.3 | A | Import big.pdf, send the app to the background, then close it. Open it again, wait a few minutes, search. | No crash or memory kill. The search is fast. | Continuing at the first missing block |
+| 9a.4 | N | Search for a word in a PDF, twice. | Results arrive one by one. Both searches download and read the PDF. | No store in the Nextcloud app |
 
 ## 10. Backup & restore
 
 | # | P | Steps | Expected | Covers |
 |---|---|---|---|---|
-| 10.1 ★ | A | Settings › Backup › **Backup to file**. Back out of the picker without saving. | The system save picker **opens**, suggesting a `.zip` name. After backing out: no error. | `createDocument` intent (the 2026-10-11 `typ=` regression) |
+| 10.1 ★ | A | Settings › Backup › **Backup to file**. Back out of the picker without saving. | The system save picker **opens**, suggesting a `.zip` name. After backing out: no error. | `createDocument` intent and its `typ=` |
 | 10.2 | A | **Backup to file**, save to Downloads. Press **Cancel** while it is still writing. | The Files app shows no new (zero-byte) zip in Downloads. | `discard_backup_target` → `deleteDocument` |
 | 10.3 ★ | A | With **Protect the file with a password** on, back up to Downloads. | "Backup complete" shows the file **name** (not `content://…`) and a plausible size. The Files app shows the same size. | `copyToUri`, `displayName`, AES and deflate on Android, chunked JNI writes |
 | 10.4 | A | **Restore from file**, then back out. | The picker opens, and the 10.3 zip is selectable (not greyed out). | `openDocument` MIME filter |
@@ -155,14 +175,15 @@ The sync unit tests use a mock WebDAV server. Real servers behave differently, f
 | 11.1 ★ | A | Type a few words in a note, then immediately press Home. Swipe the app away from Recents. Relaunch it. | The words are there. | That the Android WebView reports the hide that triggers the save (the save itself is e2e-tested) |
 | 11.2 | A | With a note open, switch to another app for a few minutes, then come back. Rotate the device mid-note. | The note is intact. Nothing reloads unexpectedly, and the zoom position is sensible. | Activity resume/recreate |
 
-## 12. MCP server (Windows only)
+## 12. MCP server (desktop only)
 
 `mcp.rs` has 42 Rust tests, but none of them involve a real client.
 
 | # | P | Steps | Expected | Covers |
 |---|---|---|---|---|
-| 12.1 | W | Settings › **Enable MCP server**. Generate a token. Configure Claude Desktop as described in [mcp.md](mcp.md) §2. Ask it to list your notebooks, then to read MT-media. | The status shows the listening port. Claude lists the notebooks and reads the note. The access shows up in the MCP review log. | `mcp-remote` bridge, the real HTTP transport, token auth |
-| 12.2 | W | Disable the MCP server and ask Claude again. | The connection is refused. | Server shutdown, port release |
+| 12.1 | W L | Settings › **Enable MCP server**. Generate a token. Configure Claude Desktop as described in [mcp.md](mcp.md) §2. Ask it to list your notebooks, then to read MT-media. | The status shows the listening port. Claude lists the notebooks and reads the note. The access shows up in the MCP review log. | `mcp-remote` bridge, the real HTTP transport, token auth |
+| 12.2 | W L | Disable the MCP server and ask Claude again. | The connection is refused. | Server shutdown, port release |
+| 12.3 | W L | Ask Claude to search for a word in a PDF, right after importing big.pdf and again a minute later. | The first answer may say that the search is not complete. The second one is complete. | `search_notes` deadline |
 
 ---
 
@@ -194,6 +215,9 @@ These cannot be set up cheaply by hand. Each one is a known risk that this pass 
 | `storage.webdav.js`, `lib/**`, `templates/**`, `appinfo/**` | Every N step, 7.3 |
 | `recognition/**`, `src-recognition-backend/**` | Section 7 |
 | `masterPassword.js`, `encryption.js`, `secureStorage.js` | 9.1, 8.1 |
+| `localEncryption.js`, `syncCrypto.js` | 9.2–9.5 |
+| Anything that stores data or opens a database | `just test-privacy` and `just test-mutation --area privacy` ([security_tests.md](security_tests.md)) |
+| `modules/search/**`, `searchTab.js` | Section 9a, 12.3 |
 | Tauri, NDK or plugin version bump | All ★ steps |
 
-Run `just test-e2e` as well for any frontend change: the steps listed under [Moved to Playwright](#moved-to-playwright) are no longer here.
+Run `just test-e2e` as well for any frontend change: the areas under [Covered by Playwright](#covered-by-playwright) are tested there, not here.

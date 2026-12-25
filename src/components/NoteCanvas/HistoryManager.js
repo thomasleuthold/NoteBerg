@@ -14,6 +14,9 @@ export class HistoryManager {
     this.maxHistory = options.maxHistory || 50;
     this.undoStack = []; // Array<Command>
     this.redoStack = []; // Array<Command>
+    // Every file a step ever referenced, also steps dropped since: what to
+    // check for unused files when the note closes (pdf_pages_design.md D12)
+    this.seenFileIds = new Set();
 
     // Reference to NoteCanvas for applying commands
     this.noteCanvas = null;
@@ -37,6 +40,7 @@ export class HistoryManager {
   push(command) {
     if (!command) return;
 
+    for (const id of command.referencedFileIds?.() ?? []) this.seenFileIds.add(id);
     this.undoStack.push(command);
     this.redoStack = []; // New action invalidates redo history
 
@@ -135,6 +139,20 @@ export class HistoryManager {
   /**
    * Clear all history (e.g., when loading new note or after sync)
    */
+  /**
+   * Every file an undo or redo could bring back. While the note is open these
+   * files must not be deleted, locally or on the server, even when the note no
+   * longer shows them (pdf_pages_design.md D12).
+   * @returns {Set<string>}
+   */
+  referencedFileIds() {
+    const ids = new Set();
+    for (const cmd of [...this.undoStack, ...this.redoStack]) {
+      for (const id of cmd.referencedFileIds?.() ?? []) ids.add(id);
+    }
+    return ids;
+  }
+
   clear() {
     // Cleanup any resources held by commands
     for (const cmd of [...this.undoStack, ...this.redoStack]) {

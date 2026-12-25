@@ -27,8 +27,9 @@
  */
 
 import { escapeHtml } from "../utils/escapeHtml.js";
+import { positionKey } from "./boxShifts.js";
 import { htmlParser, parseHtmlBody } from "./htmlParser.js";
-import { mayHaveBoxes, parseContent, serializeContent } from "./textBoxes.js";
+import { duplicateIdNamer, mayHaveBoxes, parseContent, serializeContent } from "./textBoxes.js";
 
 // The parser is shared with textBoxes.js; set it here as before
 export { useHtmlParser } from "./htmlParser.js";
@@ -845,22 +846,42 @@ function mergeTable(base, a, b, ctx) {
 // stays. The implicit main box (the unwrapped text before the first box) is
 // merged by the flow merge as before.
 
-const BOX_FIELDS = ["x", "y", "w"];
+const BOX_FIELDS = ["x", "w"];
+// A box's position: its y with the shift record that goes with it
+// (boxShifts.js), merged as one field and compared by where it was set
+const POSITION_FIELDS = ["y", "y0", "at", "seen"];
 
 /**
  * A side's main text and boxes by id. Ids an old client duplicated (or lost)
  * get deterministic replacements, so both writers merging agree on them.
  */
 function splitBoxes(html) {
-  let unnamed = 0;
   const parsed = parseContent(html, {
-    newId: (id) => (id ? `${id}~2` : `tb_unnamed_${++unnamed}`),
+    newId: duplicateIdNamer(),
   });
   return { main: parsed.main, boxes: new Map(parsed.boxes.map((box) => [box.id, box])) };
 }
 
 const sameBoxContent = (x, y) =>
-  BOX_FIELDS.every((f) => x[f] === y[f]) && normalizeHtml(x.html) === normalizeHtml(y.html);
+  BOX_FIELDS.every((f) => x[f] === y[f]) &&
+  positionKey(x) === positionKey(y) &&
+  normalizeHtml(x.html) === normalizeHtml(y.html);
+
+/**
+ * The position both sides of a box have: the side that changed it since the
+ * base; both changed it: the one set later (`data-at`, as strokes go by their
+ * stamp), so a page operation's move does not win over a later move by hand
+ * (pdf_pages_design.md §9 R9); equal or untracked: the primary side.
+ */
+function mergePosition(base, a, b, primary) {
+  const key = positionKey;
+  if (base && key(a) === key(base)) return b;
+  if (base && key(b) === key(base)) return a;
+  const atA = a.at ?? "";
+  const atB = b.at ?? "";
+  if (atA !== atB) return atA > atB ? a : b;
+  return primary;
+}
 
 /** One box both sides have; `base` is null when both added it. */
 function mergeBox(base, a, b, ctx) {
@@ -871,6 +892,8 @@ function mergeBox(base, a, b, ctx) {
     else if (base && b[f] === base[f]) merged[f] = a[f];
     else merged[f] = primary[f];
   }
+  const position = mergePosition(base, a, b, primary);
+  for (const f of POSITION_FIELDS) if (position[f] !== undefined) merged[f] = position[f];
   // The inner HTML is a whole document of its own: none of the outer level's flags
   const innerCtx = { primary: ctx.primary, authors: ctx.authors };
   merged.html = mergeHtml(base ? base.html : null, a.html, b.html, innerCtx);

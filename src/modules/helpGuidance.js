@@ -25,6 +25,7 @@ export const HELP_IDS = Object.freeze({
   MODE_ERASER: "mode_eraser",
   MODE_LASSO: "mode_lasso",
   FIRST_IMAGE: "first_image",
+  FIRST_PAGES: "first_pages",
   MARK_AS_TASK: "mark_as_task",
   FIRST_TEXT_BOX: "first_text_box",
 });

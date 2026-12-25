@@ -8,8 +8,9 @@
 import { fetch } from "@tauri-apps/plugin-http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MockNextcloud, wireMockNextcloud } from "./__fixtures__/mockOcsServer.js";
-import { downloadAllData, dropCredentialsCache } from "./nextcloudSync.js";
+import { downloadAllData } from "./nextcloudSync.js";
 import { SHARING_EVER_KEY, SHARING_PREF_KEY } from "./sharing/enabled.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
 
 vi.mock("./sharing/config.js", () => ({ SHARING_ENABLED: true }));
 vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
@@ -38,7 +39,7 @@ let bob;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  dropCredentialsCache();
+  resetNextcloudAuthForTests();
   localStorage.setItem(SHARING_PREF_KEY, "true");
   secrets.clear();
   nc = new MockNextcloud();

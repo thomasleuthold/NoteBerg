@@ -82,7 +82,7 @@ separation, translation, recording in the Nextcloud app.
   `ai_api_key`), `recognitionSettings.js` owns the handwriting task,
   `recognitionQueue.js` is a manual-only in-memory serial queue, `consent.js`
   gates cloud hosts.
-- Text boxes exist (text_boxes roadmap) and merge by id on sync.
+- Text boxes exist ([text_boxes_design.md](../../text_boxes_design.md)) and merge by id on sync.
 
 ## 3. Technical design
 

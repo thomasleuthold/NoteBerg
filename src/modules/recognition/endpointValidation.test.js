@@ -1,15 +1,19 @@
 /**
  * Covers the destination check that confines recognition requests to the
- * user's configured endpoint. The Tauri allowlist permits any https host and
- * any localhost port (DESIGN §8), so this is the check that actually matters —
- * these tests assert it cannot be bypassed by the usual URL tricks.
+ * user's configured endpoint. The Tauri allowlist permits any http(s) host and
+ * port (DESIGN §8), so this is the check that actually matters — these tests
+ * assert it cannot be bypassed by the usual URL tricks, and that the one rule
+ * it enforces beyond origin-and-path (plain http to a non-loopback host) is
+ * the opt-in it is meant to be.
  */
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
+  allowsInsecureHttp,
   assertAllowedDestination,
   isAllowedDestination,
   normalizeEndpoint,
+  setAllowInsecureHttp,
   validateEndpoint,
 } from "./endpointValidation.js";
 
@@ -155,5 +159,56 @@ describe("normalizeEndpoint", () => {
   it("produces a value that then passes the destination check", () => {
     const normalized = normalizeEndpoint("http://localhost:1234");
     expect(isAllowedDestination(`${normalized}/chat/completions`, normalized)).toBe(true);
+  });
+});
+
+describe("the plain-http opt-in", () => {
+  // The flag is module state shared by every test in this file, so each one
+  // leaves it where it found it: the default describes above assume it is off.
+  afterEach(() => setAllowInsecureHttp(false));
+
+  it("refuses plain http to a remote host by default", () => {
+    expect(allowsInsecureHttp()).toBe(false);
+    const result = validateEndpoint("http://ai.example.com/v1");
+    expect(result.valid).toBe(false);
+    expect(result.reason).toBe("insecure-remote");
+  });
+
+  it("accepts it once the session allows it", () => {
+    setAllowInsecureHttp(true);
+    expect(allowsInsecureHttp()).toBe(true);
+    expect(validateEndpoint("http://ai.example.com/v1").valid).toBe(true);
+    expect(isAllowedDestination("http://ai.example.com/v1/chat", "http://ai.example.com/v1")).toBe(
+      true,
+    );
+    expect(() =>
+      assertAllowedDestination("http://ai.example.com/v1/chat", "http://ai.example.com/v1"),
+    ).not.toThrow();
+  });
+
+  it("refuses again when the session switches it back off", () => {
+    setAllowInsecureHttp(true);
+    setAllowInsecureHttp(false);
+    expect(validateEndpoint("http://ai.example.com/v1").valid).toBe(false);
+  });
+
+  it("never lets the flag turn a non-http protocol into an accepted one", () => {
+    setAllowInsecureHttp(true);
+    expect(validateEndpoint("ftp://example.com/v1").valid).toBe(false);
+  });
+});
+
+describe("assertAllowedDestination names the plain-http cause", () => {
+  it("reports the policy, not a mismatch, for a stored remote http endpoint", () => {
+    // The opt-in was on when the endpoint was saved, and is now off.
+    expect(() =>
+      assertAllowedDestination("http://ai.example.com/v1/chat", "http://ai.example.com/v1"),
+    ).toThrow(/plain http to a remote host is not allowed/);
+  });
+
+  it("still reports a real mismatch as one", () => {
+    expect(() =>
+      assertAllowedDestination("https://evil.example.com/v1/chat", "https://ai.example.com/v1"),
+    ).toThrow(/not the configured endpoint/);
   });
 });

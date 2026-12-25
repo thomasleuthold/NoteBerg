@@ -1,14 +1,20 @@
 /**
  * Recognition endpoint validation.
  *
- * The Tauri HTTP allowlist (src/components/recognition.json) had to widen from
- * a single pinned sidecar URL to "localhost on any port, plus https" so users
- * can point recognition at their own local or cloud inference. That allowlist
- * is a coarse outer bound enforced by the runtime; it is NOT the check.
+ * The Tauri HTTP allowlist (src-tauri/capabilities/*.json) permits any
+ * http(s) host and port, so users can point recognition at their own local or
+ * cloud inference. That allowlist is a coarse outer bound enforced by the
+ * runtime; it is NOT the check.
  *
  * This module is the check: before any request, the destination is verified to
  * be the endpoint the user actually configured. Without it, the widened
- * allowlist would let any code path in the frontend reach any https host.
+ * allowlist would let any frontend code path reach any https host.
+ *
+ * Plain http to a non-loopback host is refused unless explicitly allowed
+ * (setAllowInsecureHttp): the Nextcloud build allows it always, because there
+ * the administrator's endpoint allowlist is the authority and the server
+ * enforces it; the native builds refuse it unless the user opts in through
+ * Settings → AI Access.
  *
  * See documentation/ai_integration_design.md §7.
  */
@@ -28,6 +34,48 @@
  * Changing this set therefore changes all three gates. That is the intent.
  */
 export const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+const IS_NEXTCLOUD = import.meta.env.VITE_PLATFORM === "nextcloud";
+
+/** Setting key holding the native builds' plain-http opt-in. */
+export const ALLOW_INSECURE_HTTP_SETTING = "ai_allow_insecure_http";
+
+/**
+ * Whether plain http to a non-loopback host is permitted at all.
+ *
+ * Deny by default off Nextcloud, where there is no administrator and the
+ * client-side check is the only policy: an endpoint in clear text would send
+ * handwriting — and an API key — over the network unencrypted, so the user
+ * opts in explicitly (Settings → AI Access). On the Nextcloud build the
+ * administrator's endpoint allowlist is the authority and the server enforces
+ * it at save and at dispatch (EndpointPolicy), so the client starts permissive
+ * and defers: a stricter client rule here would only block endpoints the
+ * administrator has legitimately permitted.
+ *
+ * Module state rather than a parameter threaded through every caller, because
+ * the answer is one account-level fact for the session, and the request paths
+ * (openAiBackend, providerCheck, modelCatalog) must not each have to remember
+ * to pass it.
+ */
+let allowInsecureHttp = IS_NEXTCLOUD;
+
+/**
+ * Set whether plain http to a non-loopback host is permitted.
+ *
+ * @param {boolean} enabled
+ */
+export function setAllowInsecureHttp(enabled) {
+  allowInsecureHttp = !!enabled;
+}
+
+/**
+ * Whether plain http to a non-loopback host is currently permitted.
+ *
+ * @returns {boolean}
+ */
+export function allowsInsecureHttp() {
+  return allowInsecureHttp;
+}
 
 /**
  * Parse a URL, returning null rather than throwing.
@@ -76,7 +124,10 @@ export function normalizeEndpoint(endpoint) {
 /**
  * Whether a configured endpoint is acceptable to store at all.
  *
- * Plain http is allowed only for loopback: an http endpoint on a remote host
+ * Plain http is allowed for loopback always, and for any host once the session
+ * allows it (setAllowInsecureHttp): on the Nextcloud build that is the default,
+ * because the administrator's allowlist is the authority; on the native builds
+ * it is the user's explicit opt-in, because an http endpoint on a remote host
  * would send handwriting — and an API key — over the network in clear text.
  *
  * @param {string} endpoint
@@ -89,7 +140,7 @@ export function validateEndpoint(endpoint) {
   if (url.protocol === "https:") return { valid: true };
 
   if (url.protocol === "http:") {
-    if (LOCAL_HOSTS.has(url.hostname)) return { valid: true };
+    if (LOCAL_HOSTS.has(url.hostname) || allowInsecureHttp) return { valid: true };
     return { valid: false, reason: "insecure-remote" };
   }
 
@@ -138,6 +189,14 @@ export function isAllowedDestination(requestUrl, configuredEndpoint) {
  */
 export function assertAllowedDestination(requestUrl, configuredEndpoint) {
   if (!isAllowedDestination(requestUrl, configuredEndpoint)) {
+    // Name the actual cause when it is the plain-http policy: an endpoint
+    // stored while the opt-in was on, then switched off, would otherwise be
+    // reported as "not the configured endpoint" — which it is.
+    if (validateEndpoint(configuredEndpoint).reason === "insecure-remote") {
+      throw new Error(
+        `Refusing to send recognition request to ${requestUrl}: plain http to a remote host is not allowed. Use https, or enable "Allow plain HTTP endpoints" in Settings → AI Access.`,
+      );
+    }
     throw new Error(
       `Refusing to send recognition request to ${requestUrl}: not the configured endpoint.`,
     );

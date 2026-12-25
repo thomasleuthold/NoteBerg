@@ -9,6 +9,39 @@ const createMockCommand = () => ({
 });
 
 describe("HistoryManager", () => {
+  describe("referencedFileIds (pdf_pages_design.md D12)", () => {
+    const holding = (...ids) => ({ ...createMockCommand(), referencedFileIds: () => ids });
+
+    it("collects the files of every step that undo or redo can still reach", () => {
+      const history = new HistoryManager();
+      history.setNoteCanvas({});
+      history.push(holding("pdf-1", "pdf-1"));
+      history.push(createMockCommand()); // a step without files
+      history.push(holding("img-1"));
+      history.undo(); // img-1 is now on the redo stack: still reachable
+
+      expect(history.referencedFileIds()).toEqual(new Set(["pdf-1", "img-1"]));
+    });
+
+    it("lets go of a file once its step can no longer be reached", () => {
+      const history = new HistoryManager({ maxHistory: 2 });
+      history.setNoteCanvas({});
+      history.push(holding("old"));
+      history.push(holding("a"));
+      history.push(holding("b")); // "old" falls off the end
+      expect(history.referencedFileIds()).toEqual(new Set(["a", "b"]));
+
+      history.undo();
+      history.push(createMockCommand()); // a new step drops the redo stack ("b")
+      expect(history.referencedFileIds()).toEqual(new Set(["a"]));
+
+      history.clear();
+      expect(history.referencedFileIds()).toEqual(new Set());
+      // Still known, to be checked when the note closes
+      expect(history.seenFileIds).toEqual(new Set(["old", "a", "b"]));
+    });
+  });
+
   it("should initialize with empty stacks", () => {
     const historyManager = new HistoryManager();
     expect(historyManager.canUndo()).toBe(false);

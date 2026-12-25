@@ -1,17 +1,18 @@
 {
   "name": "noteberg",
-  "version": "0.5.44",
-  "build": 10,
+  "version": "0.5.45",
+  "build": 26,
   "description": "A note-taking app supporting handwritten notes, text, and drawings",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run",
-    "test:coverage": "vitest run --coverage",
+    "test": "cross-env NODE_OPTIONS=--no-experimental-webstorage vitest run",
+    "test:coverage": "cross-env NODE_OPTIONS=--no-experimental-webstorage vitest run --coverage",
     "test:e2e": "playwright test",
-    "test:nextcloud": "vitest run --config vitest.config.nextcloud.js",
+    "test:mutation": "cross-env NODE_OPTIONS=--no-experimental-webstorage node scripts/mutation/run.mjs",
+    "test:nextcloud": "cross-env NODE_OPTIONS=--no-experimental-webstorage vitest run --config vitest.config.nextcloud.js",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
@@ -53,6 +54,7 @@
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
+    "@tauri-apps/plugin-deep-link": "~2.4.0",
     "@tauri-apps/plugin-http": "^2.5.9",
     "@tauri-apps/plugin-opener": "^2.5.4",
     "@tauri-apps/plugin-shell": "^2.3.5",
@@ -66,5 +68,10 @@
     "pdfjs-dist": "^6.2.108",
     "perspective-transform": "^1.1.3",
     "trumbowyg": "^2.31.0"
+  },
+  "overrides": {
+    "linkedom": {
+      "htmlparser2": "^11.0.0"
+    }
   }
 }

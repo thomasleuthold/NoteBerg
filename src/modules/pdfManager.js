@@ -86,6 +86,9 @@ export async function importPdf(file, onProgress) {
       pageIndex: i,
       width: viewport.width,
       height: viewport.height,
+      // Its size in points as shown (crop box, rotation): what a blank page
+      // left by deleting it keeps (pdf_pages_design.md §6)
+      pageSize: [viewport.width, viewport.height],
       x: 0,
       y: currentY,
     });
@@ -101,8 +104,36 @@ export async function importPdf(file, onProgress) {
   };
 }
 
-// Cache for loaded PDF documents to avoid re-fetching/re-parsing
-const documentCache = new Map();
+// Cache for loaded PDF documents to avoid re-fetching/re-parsing.
+//
+// Bounded, least recently used first. Unbounded, it kept every PDF that was
+// ever rendered (overview previews of many notes) for the whole session: each
+// parsed document holds its bytes in the pdf.js worker until destroy(), which
+// on low-end Android is what runs the WebView out of memory.
+//
+// Eviction destroys the document only after a grace period: a page proxy handed
+// out just before (a render or text-layer build in progress) stays usable, and
+// a document requested again within the period is simply put back. A document
+// lent to withPdfDocument is not destroyed while that use runs (reading every
+// page of a large PDF for search can take longer than the grace period): its
+// destruction waits until the last such use has ended.
+export const MAX_CACHED_DOCUMENTS = 3;
+const EVICTION_GRACE_MS = 30_000;
+const documentCache = new Map(); // fileId -> Promise<PDFDocumentProxy>, insertion order = recency
+const evicting = new Map(); // fileId -> {promise, timer}
+const borrowed = new Map(); // Promise<PDFDocumentProxy> -> number of withPdfDocument uses running
+const destroyWhenReturned = new Set(); // evicted while borrowed: destroyed by the last return
+
+/** Open a stored PDF without caching it. The caller owns it and must destroy() it. */
+async function openPdfDocument(fileId) {
+  const blob = await getFile(fileId);
+  if (!blob) {
+    throw new Error(`PDF file not found: ${fileId}`);
+  }
+  const arrayBuffer = await blob.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer, wasmUrl: pdfWasmDirUrl });
+  return loadingTask.promise;
+}
 
 /**
  * Retrieves a PDF document proxy, using cache if available.
@@ -110,24 +141,104 @@ const documentCache = new Map();
  * @returns {Promise<import('pdfjs-dist').PDFDocumentProxy>}
  */
 async function getPdfDocument(fileId) {
-  if (documentCache.has(fileId)) {
-    return documentCache.get(fileId);
+  const cached = documentCache.get(fileId);
+  if (cached) {
+    // Touch: move to the most recent end
+    documentCache.delete(fileId);
+    documentCache.set(fileId, cached);
+    return cached;
   }
 
-  const loadingTaskPromise = (async () => {
-    const blob = await getFile(fileId);
-    if (!blob) {
-      throw new Error(`PDF file not found: ${fileId}`);
-    }
-    const arrayBuffer = await blob.arrayBuffer();
-    const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer, wasmUrl: pdfWasmDirUrl });
-    return loadingTask.promise;
-  })();
+  const pending = evicting.get(fileId);
+  if (pending) {
+    clearTimeout(pending.timer);
+    evicting.delete(fileId);
+    cacheDocument(fileId, pending.promise);
+    return pending.promise;
+  }
 
-  documentCache.set(fileId, loadingTaskPromise);
+  const loadingTaskPromise = openPdfDocument(fileId);
+  cacheDocument(fileId, loadingTaskPromise);
   // Remove failed entries so callers can retry (e.g. after sync completes)
-  loadingTaskPromise.catch(() => documentCache.delete(fileId));
+  loadingTaskPromise.catch(() => {
+    if (documentCache.get(fileId) === loadingTaskPromise) documentCache.delete(fileId);
+  });
   return loadingTaskPromise;
+}
+
+function cacheDocument(fileId, promise) {
+  documentCache.set(fileId, promise);
+  while (documentCache.size > MAX_CACHED_DOCUMENTS) {
+    const [oldestId, oldest] = documentCache.entries().next().value;
+    documentCache.delete(oldestId);
+    scheduleDestroy(oldestId, oldest);
+  }
+}
+
+function destroyDocument(promise) {
+  promise.then((doc) => doc?.destroy?.()).catch(() => {});
+}
+
+function scheduleDestroy(fileId, promise) {
+  const timer = setTimeout(() => {
+    if (evicting.get(fileId)?.promise !== promise) return;
+    evicting.delete(fileId);
+    if (borrowed.has(promise)) destroyWhenReturned.add(promise);
+    else destroyDocument(promise);
+  }, EVICTION_GRACE_MS);
+  evicting.set(fileId, { promise, timer });
+}
+
+function borrow(promise) {
+  borrowed.set(promise, (borrowed.get(promise) ?? 0) + 1);
+}
+
+function giveBack(promise) {
+  const left = (borrowed.get(promise) ?? 1) - 1;
+  if (left > 0) {
+    borrowed.set(promise, left);
+    return;
+  }
+  borrowed.delete(promise);
+  if (destroyWhenReturned.delete(promise)) destroyDocument(promise);
+}
+
+/** Test hook: the file ids currently cached, oldest first. */
+export function _cachedDocumentIds() {
+  return [...documentCache.keys()];
+}
+
+/**
+ * A PDF file opened for reading only (not stored): the page-selection dialog
+ * shows its pages before any of them is added (pdf_pages_design.md §5.2).
+ * @param {Blob} file
+ * @returns {Promise<import('pdfjs-dist').PDFDocumentProxy>} destroy() it when done
+ */
+export async function openPdfFile(file) {
+  const data = await file.arrayBuffer();
+  return pdfjsLib.getDocument({ data, wasmUrl: pdfWasmDirUrl }).promise;
+}
+
+/**
+ * One page drawn small, un-inverted (white paper, as the dialogs show it).
+ * @param {import('pdfjs-dist').PDFPageProxy} page
+ * @param {number} width - CSS px
+ * @returns {Promise<HTMLCanvasElement>}
+ */
+export async function renderThumbnail(page, width = 160) {
+  const base = page.getViewport({ scale: 1 });
+  const ratio = Math.min(2, globalThis.devicePixelRatio || 1);
+  const viewport = page.getViewport({ scale: (width / base.width) * ratio });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${(width * base.height) / base.width}px`;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  return canvas;
 }
 
 /**
@@ -141,11 +252,6 @@ export async function loadPdfPage(fileId, pageIndex) {
   return pdfDoc.getPage(pageIndex);
 }
 
-/**
- * Extract all text from a stored PDF file.
- * @param {string} fileId - The ID of the stored PDF file
- * @returns {Promise<string>} - Combined text from all pages
- */
 /**
  * Get the outline (table of contents) of a stored PDF.
  * @param {string} fileId - The ID of the stored PDF file
@@ -192,18 +298,35 @@ export async function getPdfOutline(fileId) {
   }
 }
 
-export async function extractPdfText(fileId) {
-  try {
-    const pdfDoc = await getPdfDocument(fileId);
-    const parts = [];
-    for (let i = 1; i <= pdfDoc.numPages; i++) {
-      const page = await pdfDoc.getPage(i);
-      const content = await page.getTextContent({ normalizeWhitespace: true });
-      const pageText = content.items.map((item) => item.str).join(" ");
-      if (pageText.trim()) parts.push(pageText);
+/**
+ * Run `use` with the document of a stored PDF.
+ *
+ * Reuses a cached document when one is open (the note on screen), otherwise
+ * opens a private one and destroys it afterwards: search and its background
+ * reader walk every PDF of every note, and caching those would evict the
+ * documents actually on screen and hold every PDF in memory at once.
+ *
+ * @template T
+ * @param {string} fileId
+ * @param {(doc: import('pdfjs-dist').PDFDocumentProxy, shared: boolean) => Promise<T>} use
+ *   `shared`: the document is also on screen, so its pages are not `use`'s to clean up
+ * @returns {Promise<T>}
+ */
+export async function withPdfDocument(fileId, use) {
+  const cached = documentCache.get(fileId);
+  if (cached) {
+    // The cache may evict it meanwhile: it is not destroyed until this use is over
+    borrow(cached);
+    try {
+      return await use(await cached, true);
+    } finally {
+      giveBack(cached);
     }
-    return parts.join("\n");
-  } catch (_err) {
-    return "";
+  }
+  const doc = await openPdfDocument(fileId);
+  try {
+    return await use(doc, false);
+  } finally {
+    Promise.resolve(doc.destroy?.()).catch(() => {});
   }
 }

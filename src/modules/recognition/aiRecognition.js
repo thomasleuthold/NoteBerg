@@ -147,6 +147,8 @@ export async function recognizeWithAi(strokes, config, opts = {}) {
       strokes,
       {
         maxImageEdge: config.maxImageEdge,
+        // The note's page format: bands follow its page breaks (pdf_pages_design.md §8)
+        pageFormat: opts.pageFormat,
       },
       opts.onProgress,
     );

@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'url';
 
@@ -18,6 +18,8 @@ import { fileURLToPath } from 'url';
  *       bundle.android.versionCode     = <versionCode>    (monotonic, encodes semver + build)
  *   - src-tauri/Cargo.toml
  *       version                        = "0.5.33"
+ *   - src-tauri/Cargo.lock
+ *       noteberg package version       = "0.5.33"
  *   - appinfo/info.xml
  *       <version>                      = "0.5.33" + whatever pre-release suffix
  *                                        info.xml already carried (see below)
@@ -56,6 +58,7 @@ const rootDir = __dirname;
 const packagePath = resolve(rootDir, 'package.json');
 const tauriConfigPath = resolve(rootDir, 'src-tauri', 'tauri.conf.json');
 const cargoTomlPath = resolve(rootDir, 'src-tauri', 'Cargo.toml');
+const cargoLockPath = resolve(rootDir, 'src-tauri', 'Cargo.lock');
 const infoXmlPath = resolve(rootDir, 'appinfo', 'info.xml');
 
 const bumpBuild = process.argv.includes('--bump-build');
@@ -172,6 +175,27 @@ try {
     console.log(`Cargo.toml -> version ${parsed.base}`);
   } else {
     console.log('Cargo.toml version already up to date');
+  }
+
+  // --- 3b. Cargo.lock ------------------------------------------------------
+  // Keep the root `noteberg` package entry in lockstep with Cargo.toml so a
+  // version bump does not dirty Cargo.lock on the next cargo run or break --locked.
+  if (existsSync(cargoLockPath)) {
+    const cargoLock = readFileSync(cargoLockPath, 'utf-8');
+    const lockPackageRe = /(\[\[package\]\]\r?\nname = "noteberg"\r?\nversion = ")([^"]+)(")/;
+    const cargoLockMatch = cargoLock.match(lockPackageRe);
+    if (cargoLockMatch && cargoLockMatch[2] !== parsed.base) {
+      const updatedCargoLock = cargoLock.replace(
+        lockPackageRe,
+        (_match, prefix, _ver, suffix) => `${prefix}${parsed.base}${suffix}`,
+      );
+      writeFileSync(cargoLockPath, updatedCargoLock);
+      console.log(`Cargo.lock -> version ${parsed.base}`);
+    } else if (cargoLockMatch) {
+      console.log('Cargo.lock version already up to date');
+    } else {
+      console.warn('WARNING: no noteberg package entry found in src-tauri/Cargo.lock — nothing synced');
+    }
   }
 
   // --- 4. appinfo/info.xml (Nextcloud app) ---------------------------------

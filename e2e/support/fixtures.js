@@ -21,6 +21,7 @@ const HELP_IDS = [
   "first_image",
   "mark_as_task",
   "first_text_box",
+  "first_pages",
 ];
 
 export async function bootApp(

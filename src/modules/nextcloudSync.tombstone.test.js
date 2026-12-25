@@ -8,12 +8,13 @@ import { fetch } from "@tauri-apps/plugin-http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MockWebDAVServer, wireMockServer } from "./__fixtures__/mockWebDAVServer.js";
 import {
+  clearCredentials,
   deleteRemoteNote,
   deleteRemoteNotebook,
   downloadTombstone,
-  dropCredentialsCache,
   uploadTombstone,
 } from "./nextcloudSync.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
 
 // --- Mocks ---
 
@@ -64,6 +65,11 @@ vi.mock("./storage.js", async (importOriginal) => {
     ...actual,
     saveFile: vi.fn(() => Promise.resolve("file-id")),
     getFile: vi.fn(() => Promise.resolve(new Blob(["test"], { type: "text/plain" }))),
+    // The type and size of what getFile gives, as storage.js reads them without the content
+    getFileInfo: vi.fn(async (id) => {
+      const blob = await (await import("./storage.js")).getFile(id);
+      return blob ? { type: blob.type, size: blob.size } : null;
+    }),
     checkFileExists: vi.fn(() => Promise.resolve(false)),
     deleteFile: vi.fn(() => Promise.resolve()),
     permanentlyDeleteNote: vi.fn(),
@@ -88,7 +94,7 @@ describe("Nextcloud Sync Module", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    dropCredentialsCache();
+    resetNextcloudAuthForTests();
     mockSecureStorage.clear();
     mockServer = new MockWebDAVServer();
     wireMockServer(fetch, mockServer);
@@ -286,16 +292,18 @@ describe("Nextcloud Sync Module", () => {
       expect(downloaded).toEqual({ notes: [], media: [], notebooks: [] });
     });
 
-    it("uploadTombstone throws when not authenticated", async () => {
-      mockSecureStorage.clear();
-      await expect(
-        uploadTombstone("nb1", { notes: [], media: [], notebooks: [] }),
-      ).rejects.toThrow();
+    it("uploadTombstone throws when not authenticated, without asking the server", async () => {
+      await clearCredentials();
+      await expect(uploadTombstone("nb1", { notes: [], media: [], notebooks: [] })).rejects.toThrow(
+        /not authenticated/i,
+      );
+      expect(mockServer.requests).toEqual([]);
     });
 
-    it("downloadTombstone throws when not authenticated", async () => {
-      mockSecureStorage.clear();
-      await expect(downloadTombstone("nb1")).rejects.toThrow();
+    it("downloadTombstone throws when not authenticated, without asking the server", async () => {
+      await clearCredentials();
+      await expect(downloadTombstone("nb1")).rejects.toThrow(/not authenticated/i);
+      expect(mockServer.requests).toEqual([]);
     });
   });
 });

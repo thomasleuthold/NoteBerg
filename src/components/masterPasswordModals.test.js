@@ -175,3 +175,35 @@ describe("showConfirmDialog — double submit", () => {
     await expect(result).resolves.toBe(true);
   });
 });
+
+describe("password dialogs — first focus", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("does not take focus back from a field the user went to before it", async () => {
+    vi.useFakeTimers();
+    try {
+      const { showMasterPasswordSetup } = await import("./masterPasswordModals.js");
+      showMasterPasswordSetup({ onSuccess: vi.fn(), onCancel: vi.fn() });
+      const confirm = document.getElementById("setup-password-confirm");
+      confirm.focus(); // typing fast, before the dialog's own focus
+      vi.advanceTimersByTime(200);
+      expect(document.activeElement).toBe(confirm);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still focuses the password field when the user did nothing yet", async () => {
+    vi.useFakeTimers();
+    try {
+      const { showMasterPasswordSetup } = await import("./masterPasswordModals.js");
+      showMasterPasswordSetup({ onSuccess: vi.fn(), onCancel: vi.fn() });
+      vi.advanceTimersByTime(200);
+      expect(document.activeElement).toBe(document.getElementById("setup-password"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

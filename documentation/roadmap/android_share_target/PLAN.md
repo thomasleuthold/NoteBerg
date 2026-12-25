@@ -19,13 +19,12 @@ Sizes are rough, for ordering only: S = 1-2 days, M = 3-5 days.
 | 0 spike | S |
 | 1 native side | M |
 | 2 web side | M |
-| 3 notes that already have a PDF | S (after pdf_pages phase 4) |
+| 3 notes that already have a PDF | S (`addPdfPages`, released in 0.5.45) |
 | 4 release | S |
 
-This plan is smaller than [pdf_pages](../pdf_pages/PLAN.md) and independent of
-it; phases 0 to 2 can ship first. Phase 3 needs `addPdfPages` from pdf_pages
-phase 4. If this ships first, `importPdfFile` (DESIGN §4.2) is the seam that
-pdf_pages later generalises.
+This plan is smaller than [pdf_pages](../../pdf_pages_design.md) and independent of
+it; phases 0 to 2 can ship first. Phase 3 uses `addPdfPages`, which pdf_pages
+released in 0.5.45.
 
 ## Phase 0: spike (throwaway, findings written into DESIGN.md)
 
@@ -90,7 +89,7 @@ on a device the real share works end to end.
 
 ## Phase 3: add to a note that already has a PDF
 
-Depends on phase 4 of [pdf_pages](../pdf_pages/PLAN.md) (add pages). Until
+Depends on `addPdfPages` ([pdf_pages](../../pdf_pages_design.md) §5.2, released in 0.5.45). Until
 then the picker shows such notes disabled.
 
 - Enable them; the choice appends the shared PDF's pages at the end.

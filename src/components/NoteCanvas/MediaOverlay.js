@@ -7,7 +7,7 @@ import { getIcon } from "../../utils/icons.js";
 export class MediaOverlay {
   constructor(container, callbacks) {
     this.container = container;
-    this.callbacks = callbacks; // { onDelete, onCrop, onToFront, onToBack, onSelect }
+    this.callbacks = callbacks; // { onDelete, onCrop, onFitToPage, onToFront, onToBack, onSelect }
     this.element = null;
     this.menu = null;
     this.optionBtn = null;
@@ -21,6 +21,7 @@ export class MediaOverlay {
     this._onSelectClick = this._onSelectClick.bind(this);
     this._onDeleteClick = this._onDeleteClick.bind(this);
     this._onCropClick = this._onCropClick.bind(this);
+    this._onFitToPageClick = this._onFitToPageClick.bind(this);
     this._onToFrontClick = this._onToFrontClick.bind(this);
     this._onToBackClick = this._onToBackClick.bind(this);
     this._handleDocumentClick = this._handleDocumentClick.bind(this);
@@ -57,6 +58,9 @@ export class MediaOverlay {
           <button class="note-canvas-toolbar__option-btn" id="media-crop-btn">
             ${getIcon("crop", 16)} ${t("canvas.media.crop")}
           </button>
+          <button class="note-canvas-toolbar__option-btn" id="media-fit-page-btn">
+            ${getIcon("maximize", 16)} ${t("canvas.media.fitToPage")}
+          </button>
           <button class="note-canvas-toolbar__option-btn" id="media-front-btn">
             ${getIcon("arrowUp", 16)} ${t("canvas.media.sendToFront")}
           </button>
@@ -78,6 +82,9 @@ export class MediaOverlay {
     this.menu.querySelector("#media-select-btn").addEventListener("click", this._onSelectClick);
     this.menu.querySelector("#media-delete-btn").addEventListener("click", this._onDeleteClick);
     this.menu.querySelector("#media-crop-btn").addEventListener("click", this._onCropClick);
+    this.menu
+      .querySelector("#media-fit-page-btn")
+      .addEventListener("click", this._onFitToPageClick);
     this.menu.querySelector("#media-front-btn").addEventListener("click", this._onToFrontClick);
     this.menu.querySelector("#media-back-btn").addEventListener("click", this._onToBackClick);
     this.element.appendChild(this.menu);
@@ -238,6 +245,14 @@ export class MediaOverlay {
       this.callbacks.onCrop(this.activeMediaId);
     }
     this.hide();
+  }
+
+  _onFitToPageClick(e) {
+    e.stopPropagation();
+    if (this.callbacks.onFitToPage) {
+      this.callbacks.onFitToPage(this.activeMediaId);
+    }
+    this.menu.classList.remove("note-canvas-toolbar__options-dialog--open");
   }
 
   _onToFrontClick(e) {

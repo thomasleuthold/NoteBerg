@@ -92,6 +92,11 @@ export class InsertMediaCommand {
     noteCanvas._renderPdfControls();
   }
 
+  /** Files a redo brings back: kept while the note is open (pdf_pages_design.md D12). */
+  referencedFileIds() {
+    return [...this.mediaItems.map((item) => item.fileId), this.pdfSourceFileId].filter(Boolean);
+  }
+
   cleanup() {
     // Note: We intentionally do NOT delete actual binary files on cleanup
     // They remain in storage to prevent sync conflicts

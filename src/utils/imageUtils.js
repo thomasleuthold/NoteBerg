@@ -6,6 +6,7 @@
 import PerspT from "perspective-transform";
 import { t } from "../i18n/index.js";
 import { detectDocumentCorners } from "./documentDetector.js";
+import { enhanceDocumentPixels } from "./documentEnhancer.js";
 
 /**
  * Maximum dimensions for imported images (3072x3072)
@@ -13,7 +14,19 @@ import { detectDocumentCorners } from "./documentDetector.js";
  * 3072px keeps a handheld photo of an A4 page at ~200 DPI after
  * perspective cropping, which is needed for readable body text.
  */
-const MAX_IMAGE_DIMENSION = 3072;
+export const MAX_IMAGE_DIMENSION = 3072;
+
+/**
+ * Maximum source dimension for camera stills before cropping/warping.
+ * Caps ultra-high-MP camera sensors (e.g. 48MP) so warp/enhancement stay fast
+ * on mobile while preserving enough resolution for a 3072px cropped document.
+ */
+const MAX_CAPTURE_SOURCE_DIMENSION = 4096;
+
+/**
+ * Timeout for ImageCapture.takePhoto() before falling back to video frame capture.
+ */
+const TAKE_PHOTO_TIMEOUT_MS = 4000;
 
 /**
  * Target file size for compressed images (~1200KB)
@@ -396,14 +409,17 @@ async function captureWithGetUserMedia(facing = "environment") {
  * @param {HTMLImageElement|HTMLCanvasElement|HTMLVideoElement} source
  * @param {{ tl: {x:number, y:number}, tr: {x:number, y:number}, br: {x:number, y:number}, bl: {x:number, y:number} }} corners
  *   Corners in source pixels
+ * @param {{ maxDimension?: number }} [options]
  * @returns {HTMLCanvasElement|null} Rectified canvas, or null when the source has no
  *   size, corners are missing, or the corners do not define a valid transform —
  *   callers choose their own fallback
  */
-export function warpPerspective(source, corners) {
+export function warpPerspective(source, corners, options = {}) {
   const srcW = source?.videoWidth || source?.naturalWidth || source?.width || 0;
   const srcH = source?.videoHeight || source?.naturalHeight || source?.height || 0;
   if (!srcW || !srcH || !corners) return null;
+
+  const { maxDimension = MAX_IMAGE_DIMENSION } = options;
 
   const srcCorners = [
     corners.tl.x,
@@ -421,8 +437,14 @@ export function warpPerspective(source, corners) {
   const leftHeight = Math.hypot(srcCorners[6] - srcCorners[0], srcCorners[7] - srcCorners[1]);
   const rightHeight = Math.hypot(srcCorners[4] - srcCorners[2], srcCorners[5] - srcCorners[3]);
 
-  const outputWidth = Math.max(20, Math.round(Math.sqrt(topWidth * bottomWidth)));
-  const outputHeight = Math.max(20, Math.round(Math.sqrt(leftHeight * rightHeight)));
+  let outputWidth = Math.max(20, Math.round(Math.sqrt(topWidth * bottomWidth)));
+  let outputHeight = Math.max(20, Math.round(Math.sqrt(leftHeight * rightHeight)));
+
+  if (maxDimension > 0 && Math.max(outputWidth, outputHeight) > maxDimension) {
+    const scale = maxDimension / Math.max(outputWidth, outputHeight);
+    outputWidth = Math.max(20, Math.round(outputWidth * scale));
+    outputHeight = Math.max(20, Math.round(outputHeight * scale));
+  }
 
   const dstCorners = [0, 0, outputWidth, 0, outputWidth, outputHeight, 0, outputHeight];
 
@@ -539,77 +561,33 @@ export function warpPerspective(source, corners) {
 }
 
 /**
- * Normalize document lighting on a canvas to remove shadows and brighten paper.
+ * Flatten document lighting and enhance readability on a canvas in-place:
+ * per-block paper whitening (removing shadows and color casts), ink black-point
+ * stretching with midtone darkening, and luma unsharp masking.
  *
  * @param {HTMLCanvasElement} canvas
  */
 export function normalizeDocumentLighting(canvas) {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  if (!canvas) return;
   const w = canvas.width;
   const h = canvas.height;
   if (w <= 0 || h <= 0) return;
 
-  const scale = 0.25;
-  const bw = Math.max(1, Math.round(w * scale));
-  const bh = Math.max(1, Math.round(h * scale));
-
-  const blurCanvas = document.createElement("canvas");
-  blurCanvas.width = bw;
-  blurCanvas.height = bh;
-  const blurCtx = blurCanvas.getContext("2d");
-  if (!blurCtx) return;
-
-  try {
-    blurCtx.drawImage(canvas, 0, 0, bw, bh);
-  } catch (_e) {
+  const ctx = canvas.getContext?.("2d", { willReadFrequently: true });
+  if (!ctx || typeof ctx.getImageData !== "function" || typeof ctx.putImageData !== "function") {
     return;
   }
 
-  const blurRadius = Math.round(Math.min(bw, bh) * 0.15);
-  blurCtx.filter = `blur(${blurRadius}px)`;
+  let imgData;
   try {
-    blurCtx.drawImage(blurCanvas, 0, 0);
+    imgData = ctx.getImageData(0, 0, w, h);
   } catch (_e) {
     return;
   }
-  blurCtx.filter = "none";
+  if (!imgData?.data) return;
 
-  const bgCanvas = document.createElement("canvas");
-  bgCanvas.width = w;
-  bgCanvas.height = h;
-  const bgCtx = bgCanvas.getContext("2d");
-  if (!bgCtx) return;
-  try {
-    bgCtx.drawImage(blurCanvas, 0, 0, w, h);
-  } catch (_e) {
-    return;
-  }
-
-  const srcData = ctx.getImageData ? ctx.getImageData(0, 0, w, h) : null;
-  const bgData = bgCtx.getImageData ? bgCtx.getImageData(0, 0, w, h) : null;
-  if (!srcData || !bgData) return;
-
-  const pixels = srcData.data;
-  const bg = bgData.data;
-
-  const contrastLUT = new Uint8ClampedArray(256);
-  const whitePoint = 235;
-  const gamma = 1.4;
-  for (let v = 0; v < 256; v++) {
-    const normalized = Math.min(1, v / whitePoint);
-    contrastLUT[v] = Math.round(normalized ** gamma * 255);
-  }
-
-  for (let i = 0; i < pixels.length; i += 4) {
-    if (pixels[i + 3] === 0) continue;
-    const bgBright = Math.max(bg[i], bg[i + 1], bg[i + 2], 1);
-    pixels[i] = contrastLUT[Math.min(255, Math.round((pixels[i] / bgBright) * 255))];
-    pixels[i + 1] = contrastLUT[Math.min(255, Math.round((pixels[i + 1] / bgBright) * 255))];
-    pixels[i + 2] = contrastLUT[Math.min(255, Math.round((pixels[i + 2] / bgBright) * 255))];
-  }
-
-  ctx.putImageData(srcData, 0, 0);
+  enhanceDocumentPixels(imgData.data, w, h);
+  ctx.putImageData(imgData, 0, 0);
 }
 
 /**
@@ -885,33 +863,24 @@ export function startLiveDocumentDetection(video, overlayCanvas, statusPill, mod
 }
 
 /**
- * Grab the current video frame as a loaded image.
- *
- * Encoded with toBlob and served from an object URL: unlike toDataURL this
- * does not block the main thread base64-encoding a multi-megapixel frame, and
- * waiting for the load event (rather than a timeout) guarantees the image is
- * decoded before anyone measures or draws it.
- *
- * @param {HTMLVideoElement} video
- * @returns {Promise<{img: HTMLImageElement, release: Function}|null>} The image plus
- *   a release() that frees its object URL, or null if the frame could not be captured
+ * Yield until the browser has a chance to paint pending UI updates (e.g. loading spinner).
+ * @returns {Promise<void>}
  */
-async function snapshotVideoFrame(video) {
-  const canvas = document.createElement("canvas");
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-  try {
-    ctx.drawImage(video, 0, 0);
-  } catch (_e) {
-    return null;
+function waitForNextPaint() {
+  if (typeof requestAnimationFrame === "function") {
+    return new Promise((resolve) => requestAnimationFrame(() => resolve()));
   }
+  return Promise.resolve();
+}
 
-  // JPEG: camera frames are opaque, and PNG-encoding a full frame is slow
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.95));
+/**
+ * Decode a Blob into an HTMLImageElement via an object URL.
+ *
+ * @param {Blob} blob
+ * @returns {Promise<{img: HTMLImageElement, release: Function}|null>}
+ */
+async function loadBlobAsImage(blob) {
   if (!blob) return null;
-
   const url = URL.createObjectURL(blob);
   const img = new Image();
   const loaded = await new Promise((resolve) => {
@@ -927,9 +896,142 @@ async function snapshotVideoFrame(video) {
 }
 
 /**
+ * Downscale an HTMLImageElement onto a canvas if its longest side exceeds maxDim.
+ * Returns null if no downscaling is needed.
+ *
+ * @param {HTMLImageElement} img
+ * @param {number} maxDim
+ * @returns {HTMLCanvasElement|null}
+ */
+function downscaleImageToCanvas(img, maxDim) {
+  const w = img?.naturalWidth || 0;
+  const h = img?.naturalHeight || 0;
+  if (!w || !h || Math.max(w, h) <= maxDim) return null;
+
+  const scale = maxDim / Math.max(w, h);
+  const dstW = Math.max(1, Math.round(w * scale));
+  const dstH = Math.max(1, Math.round(h * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = dstW;
+  canvas.height = dstH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, 0, 0, dstW, dstH);
+  return canvas;
+}
+
+/**
+ * Rescale live-viewfinder corners onto the captured still image when both share
+ * the same aspect ratio. Returns null when aspect ratios differ (e.g. 16:9
+ * video preview vs 4:3 still photo) so stale coordinates are never misapplied.
+ *
+ * @param {{ tl: {x:number,y:number}, tr: {x:number,y:number}, br: {x:number,y:number}, bl: {x:number,y:number} }|null} corners
+ * @param {number} fromW
+ * @param {number} fromH
+ * @param {number} toW
+ * @param {number} toH
+ * @returns {{ tl: {x:number,y:number}, tr: {x:number,y:number}, br: {x:number,y:number}, bl: {x:number,y:number} }|null}
+ */
+export function mapFallbackCorners(corners, fromW, fromH, toW, toH) {
+  if (!corners || fromW <= 0 || fromH <= 0 || toW <= 0 || toH <= 0) return null;
+  const fromAspect = fromW / fromH;
+  const toAspect = toW / toH;
+  if (Math.abs(toAspect / fromAspect - 1) > 0.02) return null;
+
+  const scaleX = toW / fromW;
+  const scaleY = toH / fromH;
+  return {
+    tl: { x: corners.tl.x * scaleX, y: corners.tl.y * scaleY },
+    tr: { x: corners.tr.x * scaleX, y: corners.tr.y * scaleY },
+    br: { x: corners.br.x * scaleX, y: corners.br.y * scaleY },
+    bl: { x: corners.bl.x * scaleX, y: corners.bl.y * scaleY },
+  };
+}
+
+/**
+ * Capture a full-resolution still photo via ImageCapture.takePhoto() when
+ * supported, falling back to a direct canvas snapshot of the video frame
+ * (without redundant JPEG encode/decode round-trips).
+ *
+ * @param {HTMLVideoElement} video
+ * @returns {Promise<{source: HTMLImageElement|HTMLCanvasElement, width: number, height: number, release: Function}|null>}
+ */
+async function capturePhotoFromCamera(video) {
+  const track = video?.srcObject?.getVideoTracks?.()?.[0];
+  if (typeof ImageCapture === "function" && track && track.readyState === "live") {
+    let timer;
+    try {
+      const imageCapture = new ImageCapture(track);
+      const blob = await Promise.race([
+        imageCapture.takePhoto(),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("ImageCapture.takePhoto timed out")),
+            TAKE_PHOTO_TIMEOUT_MS,
+          );
+        }),
+      ]).finally(() => clearTimeout(timer));
+
+      if (blob && blob.size > 0) {
+        const loaded = await loadBlobAsImage(blob);
+        if (loaded) {
+          const scaledCanvas = downscaleImageToCanvas(loaded.img, MAX_CAPTURE_SOURCE_DIMENSION);
+          if (scaledCanvas) {
+            loaded.release();
+            return {
+              source: scaledCanvas,
+              width: scaledCanvas.width,
+              height: scaledCanvas.height,
+              release: () => {},
+            };
+          }
+          return {
+            source: loaded.img,
+            width: loaded.img.naturalWidth,
+            height: loaded.img.naturalHeight,
+            release: loaded.release,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn(
+        "[capturePhotoFromCamera] ImageCapture.takePhoto failed, falling back to video frame:",
+        err,
+      );
+    }
+  }
+
+  let w = video?.videoWidth || 0;
+  let h = video?.videoHeight || 0;
+  if (w <= 0 || h <= 0) return null;
+
+  if (Math.max(w, h) > MAX_CAPTURE_SOURCE_DIMENSION) {
+    const scale = MAX_CAPTURE_SOURCE_DIMENSION / Math.max(w, h);
+    w = Math.max(1, Math.round(w * scale));
+    h = Math.max(1, Math.round(h * scale));
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  try {
+    ctx.drawImage(video, 0, 0, w, h);
+  } catch (_e) {
+    return null;
+  }
+
+  return { source: canvas, width: w, height: h, release: () => {} };
+}
+
+/**
  * Wire up the capture button of a camera modal.
  *
- * Captures the current frame and opens it in the ImageCropper — in perspective
+ * Captures a still photo (via ImageCapture.takePhoto when available, or direct
+ * video-frame canvas snapshot) and opens it in the ImageCropper — in perspective
  * mode with optional lighting normalization for Document mode, simple crop
  * otherwise. Cancelling the cropper ("Retake") returns to the live viewfinder.
  *
@@ -946,35 +1048,46 @@ export function attachCaptureHandler(modal, video, captureBtn, onCapture) {
 
     if (!video.videoWidth || !video.videoHeight) return;
 
+    const isDocumentMode = modal?.dataset?.cameraMode === "document";
+
+    // Read the quad the live viewfinder was tracking BEFORE disabling live
+    // detection (setEnabled(false) clears modal._detectedCorners).
+    const liveCorners = isDocumentMode ? modal?._detectedCorners || null : null;
+
     capturing = true;
     showLoadingState(modal, true);
     captureBtn.disabled = true;
+    // Pause live detection immediately so it does not compete with capture.
+    modal?._detectionController?.setEnabled?.(false);
 
-    const isDocumentMode = modal?.dataset?.cameraMode === "document";
+    // Yield one frame so the loading spinner / disabled state paints on Android
+    // before capture work begins.
+    await waitForNextPaint();
 
-    // The quad the live viewfinder was tracking at the moment of the shutter
-    // press, read before detection is paused. Only a fallback: the cropper
-    // re-detects on the captured frame itself, which accounts for any camera
-    // movement since the last live detection.
-    const liveCorners = isDocumentMode ? modal?._detectedCorners || null : null;
+    const captured = await capturePhotoFromCamera(video);
 
-    const snapshot = await snapshotVideoFrame(video);
-
-    if (snapshot) {
-      // Pause live detection and hide camera viewfinder while crop dialog is open
-      modal?._detectionController?.setEnabled?.(false);
+    if (captured) {
       if (modal?.style) {
         modal.style.display = "none";
       }
 
+      const fallbackCorners = mapFallbackCorners(
+        liveCorners,
+        video.videoWidth,
+        video.videoHeight,
+        captured.width,
+        captured.height,
+      );
+
       try {
         const { ImageCropper } = await import("../components/NoteCanvas/ImageCropper.js");
         const cropper = new ImageCropper();
-        const croppedBlob = await cropper.show(snapshot.img, {
+        const croppedBlob = await cropper.show(captured.source, {
           initialMode: isDocumentMode ? "perspective" : "simple",
           normalizeLighting: isDocumentMode && modal?.dataset?.flattenLighting !== "false",
+          autoDetectCorners: isDocumentMode,
           cancelLabel: t("canvas.camera.retake"),
-          fallbackCorners: liveCorners,
+          fallbackCorners,
         });
 
         if (croppedBlob) {
@@ -988,7 +1101,7 @@ export function attachCaptureHandler(modal, video, captureBtn, onCapture) {
       } catch (err) {
         console.error("[attachCaptureHandler] Crop error:", err);
       } finally {
-        snapshot.release();
+        captured.release();
       }
     }
 
@@ -1645,6 +1758,56 @@ export function hasTransparency(canvas) {
     return false;
   }
   return false;
+}
+
+function canvasToBlob(canvas, type, quality) {
+  return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+}
+
+/**
+ * Encode a canvas to a Blob in a single pass when possible, keeping PNG for
+ * transparent canvases and otherwise targeting `targetSizeKB` via JPEG quality
+ * between MIN_QUALITY and MAX_QUALITY.
+ *
+ * @param {HTMLCanvasElement} canvas
+ * @param {number} [targetSizeKB=TARGET_SIZE_KB]
+ * @returns {Promise<Blob|null>}
+ */
+export async function encodeCanvasToBlob(canvas, targetSizeKB = TARGET_SIZE_KB) {
+  if (hasTransparency(canvas)) {
+    return canvasToBlob(canvas, "image/png");
+  }
+
+  const targetBytes = targetSizeKB * 1024;
+  const maxBlob = await canvasToBlob(canvas, "image/jpeg", MAX_QUALITY);
+  if (!maxBlob || maxBlob.size <= targetBytes) {
+    return maxBlob;
+  }
+
+  let minQuality = MIN_QUALITY;
+  let maxQuality = MAX_QUALITY;
+  let bestBlob = null;
+  let attempts = 0;
+  const maxAttempts = 6;
+
+  while (attempts < maxAttempts && maxQuality - minQuality > 0.015) {
+    const quality = (minQuality + maxQuality) / 2;
+    const blob = await canvasToBlob(canvas, "image/jpeg", quality);
+    if (!blob) break;
+
+    if (blob.size > targetBytes) {
+      maxQuality = quality;
+    } else {
+      minQuality = quality;
+      bestBlob = blob;
+    }
+    attempts++;
+  }
+
+  if (bestBlob) return bestBlob;
+
+  const minBlob = await canvasToBlob(canvas, "image/jpeg", MIN_QUALITY);
+  return minBlob || maxBlob;
 }
 
 /**

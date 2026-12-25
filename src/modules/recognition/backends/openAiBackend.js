@@ -57,6 +57,18 @@ const REGION_RESPONSE_SCHEMA = {
 };
 
 /**
+ * Request fields a server may reject, and how to recognise that it did.
+ *
+ * `reasoning_effort` also covers 422 and 500: llama.cpp answers 500 when a
+ * model's chat template refuses the value, which is a rejection of the request
+ * rather than a server fault.
+ */
+const OPTIONAL_FIELDS = [
+  { field: "response_format", statuses: [400], pattern: /response_format/i },
+  { field: "reasoning_effort", statuses: [400, 422, 500], pattern: /reasoning|thinking/i },
+];
+
+/**
  * Pull the assistant's text out of a chat message, whatever shape it arrived in.
  *
  * `message.content` is a plain string in the OpenAI spec, but three variants
@@ -99,6 +111,24 @@ export function extractMessageContent(message) {
   if (typeof reasoning === "string" && reasoning.trim() !== "") return reasoning;
 
   return null;
+}
+
+/**
+ * Whether a reply that was cut off never got past the model's thinking.
+ *
+ * Text starting with a brace is an answer even when it arrived in the reasoning
+ * field, which some gateways do (see extractMessageContent).
+ *
+ * @param {unknown} message - `choices[0].message`
+ * @returns {boolean}
+ */
+function endedWhileThinking(message) {
+  const text = extractMessageContent(message)?.trim() ?? "";
+  // Servers that do not separate thinking leave the tag in the content.
+  if (text.startsWith("<think>")) return !text.includes("</think>");
+
+  const answer = extractMessageContent({ content: message?.content });
+  return answer === null && text !== "" && !text.startsWith("{");
 }
 
 /**
@@ -254,6 +284,15 @@ export async function transcribeBand(band, config, opts = {}) {
     // Servers that do not implement structured output may 400 on this too, so
     // the caller retries once without it rather than failing the note.
     response_format: REGION_RESPONSE_SCHEMA,
+    // No thinking. Reading a page is perception, not a problem to reason about,
+    // and a reasoning model can spend the whole token cap deliberating before it
+    // writes any JSON. Measured on Qwen4 35B: about three times faster without.
+    //
+    // This field rather than `enable_thinking: false`, which Qwen4's template
+    // refuses with a 500 when the server also has a default effort configured.
+    //
+    // Models that cannot switch thinking off reject it, so it is optional too.
+    reasoning_effort: "none",
   };
 
   // Bound the wait. Without this the only limit was whatever the transport
@@ -265,9 +304,8 @@ export async function transcribeBand(band, config, opts = {}) {
   /**
    * Send one request under the timeout.
    *
-   * The controller is per attempt: the structured-output retry below is a second
-   * request and deserves its own full budget rather than the remainder of the
-   * first one's.
+   * The controller is per attempt: a retry below is a separate request and
+   * deserves its own full budget rather than the remainder of the first one's.
    *
    * Chained to the caller's signal rather than replacing it, so cancelling a job
    * still aborts immediately instead of waiting the timeout out.
@@ -312,27 +350,27 @@ export async function transcribeBand(band, config, opts = {}) {
     }
   };
 
-  let response = await post(body);
-
-  // Structured output is not universally implemented, and servers disagree on
-  // which forms they accept — LM Studio takes json_schema but rejects
-  // json_object, others support neither. Rather than probe capabilities, retry
-  // once without the constraint; the prompt alone still asks for the same JSON,
-  // and the parser already tolerates prose and code fences around it.
-  if (response.status === 400 && body.response_format) {
+  // Neither optional field is universally implemented, and servers disagree on
+  // which forms they accept: LM Studio takes json_schema but rejects json_object,
+  // some models have no reasoning setting or insist on thinking. Rather than
+  // probe capabilities, drop the field the error names and try again. The prompt
+  // alone still asks for the same JSON, and the parser tolerates prose around it.
+  //
+  // Each field is dropped at most once, so this ends after three requests.
+  const payload = { ...body };
+  let response = await post(payload);
+  while (!response.ok) {
     const errorBody = await response.text().catch(() => "");
-    if (/response_format/i.test(errorBody)) {
-      console.log("[Recognition] Endpoint rejected structured output; retrying without it.");
-      const { response_format, ...withoutSchema } = body;
-      response = await post(withoutSchema);
-    } else {
-      throw new Error(`Recognition API returned 400: ${errorBody.slice(0, 300)}`);
+    const rejected = OPTIONAL_FIELDS.find(
+      ({ field, statuses, pattern }) =>
+        field in payload && statuses.includes(response.status) && pattern.test(errorBody),
+    );
+    if (!rejected) {
+      throw new Error(`Recognition API returned ${response.status}: ${errorBody.slice(0, 300)}`);
     }
-  }
-
-  if (!response.ok) {
-    const errorBody = await response.text().catch(() => "");
-    throw new Error(`Recognition API returned ${response.status}: ${errorBody.slice(0, 300)}`);
+    console.log(`[Recognition] Endpoint rejected ${rejected.field}; retrying without it.`);
+    delete payload[rejected.field];
+    response = await post(payload);
   }
 
   // Read as text first. A server that does not serve this route may answer 200
@@ -361,6 +399,13 @@ export async function transcribeBand(band, config, opts = {}) {
   const content = extractMessageContent(message);
 
   if (finishReason === "length") {
+    // A model that thinks despite being asked not to needs a different fix from
+    // one that loops, so the two are reported separately.
+    if (endedWhileThinking(message)) {
+      throw new Error(
+        `Model used its whole ${body.max_tokens}-token output limit on thinking and never started the transcription. Turn thinking off for this model on the server, use a model that does not think, or raise the token limit. Thinking began: ${String(content).slice(0, 200)}`,
+      );
+    }
     // Hitting the cap means the model was not producing the compact JSON asked
     // for. Say so plainly: the same symptom from a truncated 3000-token ramble
     // and from a genuinely huge page needs different fixes.

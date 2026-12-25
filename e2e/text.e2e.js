@@ -45,7 +45,7 @@ test("formatted text pastes with its formatting and without active content or im
   const content = await storedContent(page);
   expect(content).not.toContain("<script");
   expect(content).not.toContain("onerror");
-  // Images in pasted HTML are dropped (text boxes DESIGN §12.3)
+  // Images in pasted HTML are dropped (text_boxes_design.md §10.3)
   expect(content).not.toContain("<img");
   expect(await page.evaluate(() => window.__pasted ?? null)).toBeNull();
 });

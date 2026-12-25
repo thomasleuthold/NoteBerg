@@ -4,7 +4,7 @@
  * covered with the shared helper, src/utils/escapeHtml.test.js.)
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * Which sections a build actually renders.
@@ -246,6 +246,30 @@ describe("section visibility per build", () => {
   it("shows the about section on both builds", async () => {
     expect(headings(await render({ nextcloud: true }))).toContain("settings.sections.about");
     expect(headings(await render({ nextcloud: false }))).toContain("settings.sections.about");
+  });
+
+  it("stops the rating request once the user opened the store page from About", async () => {
+    const applyAnswer = vi.fn();
+    const openStoreListing = vi.fn().mockRejectedValueOnce(new Error("no store"));
+    vi.doMock("../modules/appRating.js", () => ({
+      applyAnswer,
+      isRatingSupported: () => true,
+      openStoreListing,
+    }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const button = (await render({ nextcloud: false })).querySelector("#rate-app-btn");
+
+      button.click(); // the page did not open: they could not rate
+      await vi.waitFor(() => expect(logged).toHaveBeenCalled());
+      expect(applyAnswer).not.toHaveBeenCalled();
+
+      button.click();
+      await vi.waitFor(() => expect(applyAnswer).toHaveBeenCalledWith("rate"));
+    } finally {
+      logged.mockRestore();
+      vi.doUnmock("../modules/appRating.js");
+    }
   });
 });
 
@@ -801,6 +825,7 @@ describe("settings shown per recognition method", () => {
     // must not require disconnecting first.
     vi.doMock("../modules/nextcloudSync.js", () => ({
       isAuthenticated: async () => true,
+      isNextcloudAuthenticated: async () => true,
       getStoredCredentials: async () => ({
         serverUrl: "https://cloud.example.com",
         loginName: "thomas",
@@ -1628,6 +1653,7 @@ describe("the notebook sharing setting", () => {
 
     vi.doMock("../modules/nextcloudSync.js", () => ({
       isAuthenticated: async () => authenticated,
+      isNextcloudAuthenticated: async () => authenticated,
       getStoredCredentials: async () =>
         authenticated ? { serverUrl: "https://cloud.example.com", loginName: "thomas" } : null,
     }));
@@ -1747,8 +1773,379 @@ describe("the notebook sharing setting", () => {
     expect(guardRoot).not.toHaveBeenCalled();
   });
 
-  it("sits in the Nextcloud sync section on the native clients", async () => {
+  it("sits in the sync section on the native clients", async () => {
     const container = await render({ authenticated: true });
-    expect(toggle(container).closest(".settings-section").dataset.section).toBe("nextcloud");
+    expect(toggle(container).closest(".settings-section").dataset.section).toBe("syncProvider");
+  });
+});
+
+/**
+ * The sync service sections: a picker that is always there on the native builds,
+ * the Nextcloud section while Nextcloud syncs, the OneDrive section while OneDrive
+ * does. The navigation lists only the sections that apply.
+ */
+describe("sync service sections", () => {
+  async function render({
+    nextcloud = false,
+    activeId = "nextcloud",
+    signedIn = false,
+    authenticated = signedIn,
+    nextcloudAuthenticated = false,
+    credentials = null,
+    confirmed = false,
+  } = {}) {
+    vi.resetModules();
+    vi.stubEnv("VITE_PLATFORM", nextcloud ? "nextcloud" : "tauri");
+
+    vi.doMock("../i18n/index.js", () => ({
+      t: (key) => key,
+      changeLanguage: async () => {},
+      getCurrentLanguage: () => "en",
+    }));
+    vi.doMock("../modules/storage.js", () => ({
+      getSetting: async () => null,
+      setSetting: async () => {},
+      purgeLocalData: async () => {},
+      getStorageStats: async () => ({ notebookCount: 1, noteCount: 3, quickNoteCount: 1 }),
+      getFileStats: async () => ({ count: 2, bytes: 4096 }),
+    }));
+    vi.doMock("../modules/displayPrefs.js", () => ({
+      getCardSize: () => "medium",
+      setCardSize: () => {},
+      getAvailableCardSizes: () => ["small", "medium", "large"],
+    }));
+    vi.doMock("../modules/masterPassword.js", () => ({ isMasterPasswordSet: async () => false }));
+    vi.doMock("../modules/recognition/recognitionSettings.js", () => ({
+      METHOD_WINDOWS_INK: "windowsInk",
+      METHOD_AI: "ai",
+      LANGUAGE_AUTO: "auto",
+      getRecognitionConfig: async () => ({
+        method: "windowsInk",
+        provider: "",
+        endpoint: "",
+        model: "",
+        apiKey: "",
+        hasApiKey: false,
+        language: "auto",
+        maxImageEdge: 1600,
+        maxTokens: 8000,
+        replicateVersion: "",
+        systemPrompt: "",
+      }),
+      setRecognitionConfig: async () => {},
+      isAiMethod: () => false,
+      isRecognitionReady: () => false,
+    }));
+    vi.doMock("../modules/recognition/aiProvider.js", () => ({
+      PROVIDER_OPENAI: "openai",
+      PROVIDER_REPLICATE: "replicate",
+      getApiKey: async () => "",
+      supportsAsyncRecognition: async () => true,
+      getAllowedEndpoints: async () => [],
+      isReplicateAllowed: async () => true,
+      invalidateProviderCache: () => {},
+      isProviderConfigured: () => false,
+    }));
+    vi.doMock("../modules/nextcloudSync.js", () => ({
+      isAuthenticated: async () => authenticated,
+      isNextcloudAuthenticated: async () => nextcloudAuthenticated,
+      getStoredCredentials: async () => credentials,
+      clearCredentials: async () => void accountCalls.push("clearCredentials"),
+    }));
+    if (confirmed) {
+      vi.doMock("./modals.js", async (importOriginal) => ({
+        ...(await importOriginal()),
+        showConfirmDialog: async () => true,
+      }));
+    }
+    vi.doMock("../modules/sync_providers/registry.js", () => ({
+      getActiveProviderId: () => activeId,
+      providerHas: (cap) => activeId === "nextcloud" && (cap === "sharing" || cap === "liveSync"),
+    }));
+    vi.doMock("../modules/sync_providers/syncProviderSetting.js", () => ({
+      switchProvider: vi.fn(),
+      forgetAccountSession: async (options) => void accountCalls.push(["forget", options]),
+      announceAccountChange: () => void accountCalls.push("announce"),
+      SYNC_PROVIDERS: [
+        { id: "nextcloud", label: "Nextcloud" },
+        { id: "onedrive", label: "OneDrive", company: "Microsoft", cloud: true },
+        { id: "googledrive", label: "Google Drive", company: "Google", cloud: true },
+      ],
+      loadCloudService: async (id) => {
+        cloudServiceRequests.push(id);
+        return {
+          status: async () => ({
+            signedIn,
+            needsReauth: false,
+            account: signedIn ? { name: "T", email: "t@example.com" } : null,
+            hasKey: signedIn,
+          }),
+          encryptionState: async () => ({ mode: "ready" }),
+          signIn: async () => ({}),
+          cancelSignIn: async () => {},
+          // only OneDrive has an app registration to choose
+          ...(id === "onedrive" ? { getConfig: () => ({ clientId: "", authority: "" }) } : {}),
+        };
+      },
+    }));
+
+    const mod = await import("./settingsMode.js");
+    const container = document.createElement("div");
+    await mod.renderSettings(container);
+    return container;
+  }
+
+  const sectionKeys = (c) =>
+    [...c.querySelectorAll(".settings-section[data-section]")].map((s) => s.dataset.section);
+  const navTargets = (c) =>
+    [...c.querySelectorAll("#settings-nav-list .settings-nav__item")].map((b) => b.dataset.target);
+
+  beforeEach(() => vi.unstubAllEnvs());
+
+  const cloudServiceRequests = [];
+  const accountCalls = [];
+  const block = (c, id) => c.querySelector(`.sync-provider-settings[data-provider="${id}"]`);
+
+  it("shows the picker and the Nextcloud settings while Nextcloud syncs, and no OneDrive settings", async () => {
+    const c = await render({ activeId: "nextcloud" });
+    expect(c.querySelector("#sync-provider-select").value).toBe("nextcloud");
+    expect(block(c, "nextcloud").hidden).toBe(false);
+    expect(block(c, "onedrive")).toBeNull();
+  });
+
+  it("is one section: the picker first, the provider's settings below it", async () => {
+    const c = await render({ activeId: "nextcloud" });
+    expect(
+      sectionKeys(c).filter((k) => ["syncProvider", "nextcloud", "onedrive"].includes(k)),
+    ).toEqual(["syncProvider"]);
+    const section = c.querySelector('[data-section="syncProvider"]');
+    const picker = section.querySelector("#sync-provider-select");
+    expect(
+      picker.compareDocumentPosition(block(c, "nextcloud")) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("shows the OneDrive settings while OneDrive syncs and hides the Nextcloud ones, which stay in the page", async () => {
+    const c = await render({ activeId: "onedrive", signedIn: true });
+    expect(c.querySelector("#sync-provider-select").value).toBe("onedrive");
+    expect(block(c, "onedrive").hidden).toBe(false);
+    expect(block(c, "nextcloud").hidden).toBe(true);
+    expect(navTargets(c)).toEqual(expect.arrayContaining(["syncProvider"]));
+    expect(navTargets(c)).not.toContain("nextcloud");
+    expect(navTargets(c)).not.toContain("onedrive");
+  });
+
+  it("shows the Google Drive settings, with Google's name, while Google Drive syncs", async () => {
+    const c = await render({ activeId: "googledrive", signedIn: true });
+    expect(c.querySelector("#sync-provider-select").value).toBe("googledrive");
+    const google = block(c, "googledrive");
+    expect(google.hidden).toBe(false);
+    expect(google.dataset.label).toBe("Google Drive");
+    expect(block(c, "onedrive")).toBeNull();
+    expect(block(c, "nextcloud").hidden).toBe(true);
+    expect(google.querySelector("#cloud-advanced")).toBeNull(); // no app registration to choose
+    expect(navTargets(c)).not.toContain("googledrive");
+  });
+
+  // The page has the (hidden) Nextcloud block in front of the cloud block; the buttons of the
+  // cloud block must still act for the cloud provider in use
+  it("signs in to the provider in use when its button is pressed, whatever block comes first", async () => {
+    const c = await render({ activeId: "googledrive", signedIn: false });
+    cloudServiceRequests.length = 0; // drawing the page asks for the service as well: only the click counts
+    c.querySelector("#cloud-signin-btn").click();
+    await vi.waitFor(() => expect(cloudServiceRequests).toContain("googledrive"));
+    expect(cloudServiceRequests).not.toContain("nextcloud");
+  });
+
+  it("does the same for OneDrive", async () => {
+    const c = await render({ activeId: "onedrive", signedIn: false });
+    cloudServiceRequests.length = 0; // drawing the page asks for the service as well: only the click counts
+    c.querySelector("#cloud-signin-btn").click();
+    await vi.waitFor(() => expect(cloudServiceRequests).toContain("onedrive"));
+    expect(cloudServiceRequests).not.toContain("nextcloud");
+  });
+
+  it("offers none of this in the Nextcloud app, which has nothing to sync with", async () => {
+    const c = await render({ nextcloud: true });
+    expect(sectionKeys(c)).not.toContain("syncProvider");
+    expect(block(c, "onedrive")).toBeNull();
+    expect(c.querySelector("#sync-provider-select")).toBeNull();
+  });
+
+  it("uses Nextcloud auth (not OneDrive auth) for the hidden Nextcloud block and active auth for Danger Zone", async () => {
+    const onedriveOnly = await render({
+      activeId: "onedrive",
+      signedIn: true,
+      authenticated: true,
+      nextcloudAuthenticated: false,
+      credentials: null,
+    });
+    const ncBlock = block(onedriveOnly, "nextcloud");
+    expect(ncBlock.querySelector("#connect-nextcloud-btn")).not.toBeNull();
+    expect(ncBlock.querySelector("#disconnect-btn")).toBeNull();
+    expect(ncBlock.querySelector("#sharing-enabled-toggle").disabled).toBe(true);
+    expect(onedriveOnly.querySelector(".danger-zone-desc").textContent).toContain(
+      "settings.dangerZone.warningConnected",
+    );
+
+    const nextcloudOnly = await render({
+      activeId: "onedrive",
+      signedIn: false,
+      authenticated: false,
+      nextcloudAuthenticated: true,
+      credentials: { serverUrl: "https://cloud.example.com", loginName: "alice" },
+    });
+    expect(block(nextcloudOnly, "nextcloud").querySelector("#disconnect-btn")).not.toBeNull();
+    expect(nextcloudOnly.querySelector(".danger-zone-desc").textContent).toContain(
+      "settings.dangerZone.warningDisconnected",
+    );
+  });
+
+  // Review 2026-12-02, #2: disconnecting only told the footer; the overview kept
+  // the account's "shared" marks and invitations, the footer its last sync
+  describe("disconnecting Nextcloud", () => {
+    beforeEach(() => {
+      accountCalls.length = 0;
+      vi.doUnmock("./modals.js");
+    });
+
+    const disconnect = async (activeId) => {
+      const c = await render({
+        activeId,
+        signedIn: activeId !== "nextcloud",
+        nextcloudAuthenticated: true,
+        credentials: { serverUrl: "https://cloud.example.com", loginName: "alice" },
+        confirmed: true,
+      });
+      block(c, "nextcloud").querySelector("#disconnect-btn").click();
+      await vi.waitFor(() => expect(accountCalls).toContain("announce"));
+      return accountCalls;
+    };
+
+    it("signs out, then forgets the account's shares and last sync, then tells the app", async () => {
+      expect(await disconnect("nextcloud")).toEqual([
+        "clearCredentials",
+        ["forget", { lastSyncResult: true }],
+        "announce",
+      ]);
+    });
+
+    it("keeps the last sync of another provider in use", async () => {
+      expect(await disconnect("onedrive")).toEqual([
+        "clearCredentials",
+        ["forget", { lastSyncResult: false }],
+        "announce",
+      ]);
+    });
+  });
+});
+
+describe("MCP settings platform availability", () => {
+  async function renderForUa(userAgent, { tauri = true } = {}) {
+    vi.resetModules();
+    vi.stubEnv("VITE_PLATFORM", "tauri");
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+    if (tauri) {
+      window.__TAURI_INTERNALS__ = {};
+    } else {
+      delete window.__TAURI_INTERNALS__;
+    }
+
+    vi.doMock("../i18n/index.js", () => ({
+      t: (key) => key,
+      changeLanguage: async () => {},
+      getCurrentLanguage: () => "en",
+    }));
+    vi.doMock("../modules/storage.js", () => ({
+      getSetting: async () => null,
+      setSetting: async () => {},
+      purgeLocalData: async () => {},
+      getStorageStats: async () => ({ notebookCount: 1, noteCount: 3, quickNoteCount: 1 }),
+      getFileStats: async () => ({ count: 2, bytes: 4096 }),
+    }));
+    vi.doMock("../modules/displayPrefs.js", () => ({
+      getCardSize: () => "medium",
+      setCardSize: () => {},
+      getAvailableCardSizes: () => ["small", "medium", "large"],
+    }));
+    vi.doMock("../modules/masterPassword.js", () => ({ isMasterPasswordSet: async () => false }));
+    vi.doMock("../modules/recognition/recognitionSettings.js", () => ({
+      METHOD_WINDOWS_INK: "windowsInk",
+      METHOD_AI: "ai",
+      LANGUAGE_AUTO: "auto",
+      getRecognitionConfig: async () => ({
+        method: "ai",
+        provider: "",
+        endpoint: "",
+        model: "",
+        apiKey: "",
+        hasApiKey: false,
+        language: "auto",
+        maxImageEdge: 1600,
+        maxTokens: 8000,
+        replicateVersion: "",
+        systemPrompt: "",
+      }),
+      setRecognitionConfig: async () => {},
+      isAiMethod: () => true,
+      isRecognitionReady: () => false,
+    }));
+    vi.doMock("../modules/recognition/aiProvider.js", () => ({
+      PROVIDER_OPENAI: "openai",
+      PROVIDER_REPLICATE: "replicate",
+      getApiKey: async () => "",
+      supportsAsyncRecognition: async () => true,
+      getAllowedEndpoints: async () => [],
+      isReplicateAllowed: async () => true,
+      invalidateProviderCache: () => {},
+      isProviderConfigured: () => false,
+    }));
+    vi.doMock("../modules/nextcloudSync.js", () => ({
+      isAuthenticated: async () => false,
+      isNextcloudAuthenticated: async () => false,
+      getStoredCredentials: async () => null,
+      clearCredentials: async () => {},
+    }));
+    vi.doMock("../modules/mcpBridge.js", () => ({
+      isMcpEnabled: async () => false,
+      getMcpStatus: async () => ({ enabled: false, listening: true, port: 8765 }),
+      listMcpTokens: async () => [],
+    }));
+    vi.doMock("../modules/mcpAuditLog.js", () => ({
+      isAuditLogEnabled: async () => true,
+      getAuditEntryCount: async () => 0,
+    }));
+
+    const mod = await import("./settingsMode.js");
+    const container = document.createElement("div");
+    await mod.renderSettings(container);
+    return container;
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    delete window.__TAURI_INTERNALS__;
+  });
+
+  it("shows MCP controls on Linux, Windows, and macOS desktop Tauri builds", async () => {
+    for (const ua of [
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15",
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15",
+    ]) {
+      const container = await renderForUa(ua);
+      expect(container.querySelector("#mcp-enabled-toggle")).not.toBeNull();
+    }
+  });
+
+  it("shows the desktop-only notice on Android even though its UA contains Linux", async () => {
+    const container = await renderForUa(
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36",
+    );
+    expect(container.querySelector("#mcp-enabled-toggle")).toBeNull();
+    expect(container.querySelector('[data-section="mcp"]').textContent).toContain(
+      "settings.mcp.desktopOnly",
+    );
   });
 });

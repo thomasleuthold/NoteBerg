@@ -10,7 +10,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../i18n/index.js", () => ({ t: (key, fallback) => fallback || key }));
-vi.mock("../modules/pdfManager.js", () => ({ extractPdfText: vi.fn(() => Promise.resolve("")) }));
+vi.mock("./searchTab.js", () => ({ renderSearchTab: vi.fn() }));
 vi.mock("../utils/icons.js", () => ({ getIcon: vi.fn(() => "") }));
 vi.mock("../utils/noteRenderer.js", () => ({
   drawStroke: vi.fn(),

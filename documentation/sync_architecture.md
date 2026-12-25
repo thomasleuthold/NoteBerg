@@ -1,312 +1,580 @@
-# Nextcloud Sync Architecture
+# Sync architecture
 
-## Overview
+`sync.js` (`performSync`) runs the sync; the engine in `nextcloudSync.js`
+(`fullSync`) decides what to upload, download, merge and delete. Local storage is
+IndexedDB (`storage.js`). The remote store is a **provider** behind
+one contract: Nextcloud, OneDrive or Google Drive (native apps on Windows, Linux,
+Android; the Nextcloud app uses Nextcloud only, through `storage.webdav.js`).
 
-Sync is orchestrated by `sync.js` (`performSync`) which calls the core engine in `nextcloudSync.js` (`fullSync`). All remote storage is WebDAV (PROPFIND / PUT / DELETE / MKCOL). Local storage is IndexedDB via `storage.js`.
+```mermaid
+flowchart LR
+    Trigger["start, auto-sync,<br/>sync button"] --> PS["performSync<br/>sync.js"]
+    PS --> FS["fullSync<br/>nextcloudSync.js"]
+    FS -->|"listTree, read, write"| P["provider"]
+    FS -->|"uploaded, downloaded,<br/>conflicts, deletions"| PS
+    PS -->|"save, mark synced,<br/>resolve conflicts"| DB[("IndexedDB")]
+```
 
 ---
 
-## Remote Folder Structure
+## Provider architecture
+
+Status: released. Google Drive sign-in and sync are tested by hand on Android.
+
+### Components
+
+#### Nextcloud
+
+Behaviour unchanged; the code moved behind the contract. No sync encryption (the
+Nextcloud web app would have to ask for the password). The only provider with
+sharing and live sync.
+
+```mermaid
+flowchart TB
+    subgraph APP["App: UI and orchestration"]
+        Settings["settingsMode.js<br/>provider picker, account"]
+        Auto["autoSync.js<br/>periodic, on change"]
+        Sync["sync.js<br/>performSync"]
+        Live["liveNoteSync.js<br/>open note, off main thread"]
+    end
+
+    subgraph ENGINE["Sync engine (nextcloudSync.js)"]
+        Full["fullSync and syncNotes<br/>classify, merge, tombstones"]
+        Media["syncNoteMedia and downloadNoteMedia<br/>media byte budget"]
+    end
+
+    Local[("IndexedDB<br/>storage.js")]
+
+    subgraph IFACE["sync_providers: the seam"]
+        Reg["registry<br/>getProvider and capabilities"]
+        Contract["SyncProvider contract<br/>read, write, remove, mkdir<br/>list, listFolders, listTree, etagOf"]
+    end
+
+    subgraph NC["Nextcloud provider"]
+        NCP["nextcloudProvider.js<br/>WebDAV: PROPFIND, PUT, MKCOL<br/>chunked upload, If-Match"]
+        NCAuth["nextcloudAuth.js<br/>login flow v2, app password"]
+        Share["sharing/<br/>OCS, davOps, share roots<br/>capability sharing"]
+    end
+
+    subgraph PLAT["Tauri and platform"]
+        HTTP["plugin-http"]
+        RawPut["nc_put_file<br/>raw byte upload"]
+        Keystore["secureStorage<br/>OS keystore"]
+    end
+
+    NCS[("Nextcloud server<br/>WebDAV and OCS")]
+
+    Auto --> Sync
+    Sync --> Full
+    Live -->|"worker"| Contract
+    Settings --> Reg
+    Settings -->|"sign in"| NCAuth
+
+    Full <--> Local
+    Full --> Contract
+    Media --> Contract
+    Reg -->|"selects"| NCP
+    Contract -.->|"implemented by"| NCP
+
+    NCP --> NCAuth
+    NCP --> HTTP
+    NCP --> RawPut
+    NCAuth --> Keystore
+    Share --> HTTP
+    HTTP --> NCS
+    RawPut --> NCS
+```
+
+#### OneDrive and Google Drive
+
+OAuth, an adapter per service, and an encryption choice per folder: the provider
+is wrapped in `encryptedProvider.js` or `plainProvider.js` (the engine does not
+know which). The service-neutral part (passphrase, key, status, connection test)
+is `cloudService.js`. No sharing, no live sync.
+
+```mermaid
+flowchart TB
+    subgraph APP["App: UI and orchestration"]
+        Settings["settingsMode.js<br/>provider picker, account"]
+        Auto["autoSync.js<br/>periodic, on change"]
+        Sync["sync.js<br/>performSync"]
+    end
+
+    subgraph ENGINE["Sync engine (nextcloudSync.js)"]
+        Full["fullSync and syncNotes<br/>classify, merge, tombstones"]
+        Media["syncNoteMedia and downloadNoteMedia<br/>media byte budget"]
+    end
+
+    Local[("IndexedDB<br/>storage.js")]
+
+    subgraph IFACE["sync_providers: the seam"]
+        Reg["registry<br/>getProvider and capabilities"]
+        Contract["SyncProvider contract<br/>read, write, remove, mkdir<br/>list, listFolders, listTree, etagOf"]
+    end
+
+    subgraph OD["Cloud providers"]
+        Enc["encryptedProvider.js or plainProvider.js<br/>chunked AES-GCM, key check<br/>chosen once per folder"]
+        Keys["keyManager.js<br/>passphrase, key in keystore"]
+        ODP["onedriveProvider.js<br/>Graph app-folder paths<br/>upload sessions, 429 retry<br/>parent-folder guard"]
+        GDP["driveProvider.js<br/>Drive v3 app data folder<br/>path-to-ID cache, resumable upload"]
+        OAuth["oauth/<br/>PKCE, token store<br/>rotation, one refresh in flight"]
+        Svc["cloudService.js<br/>onedriveService.js, googleDriveService.js<br/>sign in, test, passphrase"]
+    end
+
+    subgraph PLAT["Tauri and platform"]
+        HTTP["plugin-http<br/>no Origin header"]
+        Redirect["desktop loopback listener<br/>Android deep-link plugin"]
+        Keystore["secureStorage<br/>OS keystore"]
+    end
+
+    GRAPH[("Microsoft Graph<br/>OneDrive app folder")]
+    GAPI[("Google Drive API<br/>app data folder")]
+
+    Auto --> Sync
+    Sync --> Full
+    Settings --> Reg
+    Settings -->|"sign in"| OAuth
+
+    Full <--> Local
+    Full --> Contract
+    Media --> Contract
+    Reg -->|"selects"| Enc
+    Contract -.->|"implemented by"| Enc
+
+    Enc --> ODP
+    Enc --> GDP
+    Enc --> Keys
+    Keys --> Keystore
+    Svc --> OAuth
+    Svc --> Keys
+    Settings --> Svc
+    ODP --> OAuth
+    ODP --> HTTP
+    GDP --> OAuth
+    GDP --> HTTP
+    OAuth --> Redirect
+    OAuth --> Keystore
+    HTTP --> GRAPH
+    HTTP --> GAPI
+```
+
+### Provider decisions
+
+Numbers are stable (code comments cite them).
+
+| # | Decision |
+|---|---|
+| D1 | A `SyncProvider` interface between engine and remote. Nextcloud is the first adapter, with no behaviour change. |
+| D2 | The interface is **path-based** (`list`, `read`, `write`, `delete`, `mkdir`). ID-based Google Drive hides IDs behind a path cache. The engine thinks in paths and etags. |
+| D3 | Providers declare **capabilities**; UI and engine gate on flags, never on provider names. |
+| D4 | OneDrive first: path-addressable with `If-Match`, the closest to WebDAV. |
+| D5 | **App-folder scopes only**: `Files.ReadWrite.AppFolder` (Microsoft), `drive.appdata` (Google). Narrow consent, no Google audit. Files are not visible in Google Drive's UI; OneDrive shows `Apps/NoteBerg`. |
+| D6 | OAuth 2.0 code flow with **PKCE**, public client. Desktop: loopback redirect. Android: custom scheme through the deep-link plugin. |
+| D7 | **Encryption is the user's choice**, made once per folder by its first device, nothing preselected (§ Encryption). Off for Nextcloud. |
+| D8 | **One active provider.** Switching is a fresh full upload; Nextcloud credentials stay. No migration. |
+| D9 | Sharing and live sync stay Nextcloud-only (`sharing`, `liveSync`). |
+| D10 | Android syncs in the **foreground only** (open, close, a foreground timer). No WorkManager. |
+| D11 | **Bring your own Microsoft app registration** (advanced setting): `clientId` and `authority` (tenant), for work or school tenants that block unverified apps. The app folder is `Apps/<registration name>`, so all devices need the same client ID (export in the UI). Redirects and scopes are fixed in code; the UI lists what the registration needs. Not for Google: its Android client is bound to package and signing SHA-1. |
+| D12 | **Google Drive** (§ Google Drive). |
+| D13 | A write below a missing folder **fails with 409** and creates nothing, on every provider: an upload for a notebook another device purged must not bring it back. OneDrive needs a guard (Graph creates parents). |
+| D14 | Token and API requests carry **no `Origin` header**: Microsoft's token endpoint rejects it (AADSTS90023). Done with the HTTP plugin's `unsafe-headers` feature (`onedrive/http.js`). |
+| D15 | **Test first**: an executable provider contract runs against every provider and is itself tested with broken providers; mocks are checked against recorded real responses. |
+| D16 | Encryption is a **provider wrapper** (`crypto/encryptedProvider.js`), not engine code. It passes the same contract. |
+| D17 | **Switching provider resets the sync state** (`storage.resetSyncState`): every own note and notebook becomes "not uploaded", etags dropped, content and shared notebooks untouched. If the reset fails, nothing is switched. |
+| D18 | **Tokens in chunks**: refresh token and account live in the OS keystore split over several entries (`secureChunks.js`; Windows Credential Manager holds at most 2,560 bytes per secret). The access token lives in memory only. |
+| D19 | **Sign-in survives Android killing the app**: PKCE verifier and state are kept in localStorage for 15 minutes; the redirect starts the app and `resumeSignInOnStart` finishes. |
+| D20 | OneDrive's folder guard trusts a known folder for 30 s. A folder deleted elsewhere within that time can be recreated by a write; after it, writes fail with 409 again. |
+| D21 | `disconnect()` is part of the provider: "disconnect sync" (also before a restore that replaces everything) signs out the provider in use. |
+
+Out of scope: generic WebDAV and local-synced-folder adapters (both fit the
+interface), delta feeds, sharing through other providers, iOS and macOS. Rejected:
+"sync to a folder watched by the cloud's own client", unusable on Android under
+scoped storage.
+
+### Who owns what
+
+| Concern | Engine | Provider |
+|---|---|---|
+| What to sync: classify, merge, tombstones, conflict dialogs | yes | no |
+| Folder layout under `/NoteBerg/...` (`storagePaths.js`) | yes | no |
+| Where that tree lives (WebDAV root, `Apps/NoteBerg`, Drive app data) | no | yes |
+| Login, token refresh, credential storage | no | yes |
+| Retries, throttling, upload chunks and sessions | no | yes |
+| Media in-flight byte budget | owns it | calls `reserve` before reading a binary body |
+| Encryption of synced content | no | the wrapper (D16) |
+
+### Contract
+
+Each line is a check in `src/modules/sync_providers/__contract__/`, run on every
+provider.
+
+- Write, read, listing and `etagOf` give the same etag string for one version, without quotes.
+- A write with `ifMatch` or `requireAbsent` that loses fails with `status 412` and changes nothing.
+- A write below a missing folder fails with 409 and creates nothing (D13).
+- Reading, listing or deleting something missing is not an error (`{content: null, etag: null}`, empty list).
+- Deleting a folder removes everything below it; `mkdir` is idempotent.
+- A binary read reserves memory once, before the body, and hands back the release.
+- Listings are complete when the server pages them.
+- Names with spaces, umlauts and CJK, binary content and files above the chunk threshold round-trip.
+- Transient failures (429 with `Retry-After`, 5xx) are retried within limits, then surface as errors.
+- Declared capabilities match behaviour.
+
+### Capabilities
+
+| Flag | Nextcloud | OneDrive | Google Drive | When false |
+|---|---|---|---|---|
+| `sharing` | true | false | false | share UI and OCS code hidden |
+| `liveSync` | true | false | false | open-note live sync off |
+| `conditionalWrite` | true | true | false (checked before the write) | server cannot detect conflicts; last writer wins, merged on next sync |
+| `strongEtag` | false (oscillation) | true | true (`md5Checksum`) | informational: the oscillation fix compares `modified` on every provider |
+| `mtimeControl` | true (`X-OC-Mtime`) | false | true (`modifiedTime`) | engine does not rely on remote mtime |
+| `deltaListing` | false | false | false | full listing every sync |
+| `resumableUpload` | false | false | true | large uploads restart from zero |
+| `retriesTransient` | false | true | true | engine sees 429/5xx itself |
+
+### Provider details
+
+| | OneDrive (Graph) | Google Drive (v3) |
+|---|---|---|
+| Root | app folder `approot:` = `/Apps/NoteBerg` (from the registration name, fixed at first use) | app data folder (root named "App Data"), invisible in the Drive UI |
+| Addressing | paths; names case-insensitive | IDs behind a path cache; folders re-checked by ID after 30 s |
+| Etag | `eTag` (`"{guid},N"`, N counts versions) | `md5Checksum` (same bytes keep the md5 and raise `version`) |
+| Conditional write | `If-Match` (412); `requireAbsent` = `conflictBehavior=fail` (409, reported as 412) | `If-Match` ignored: `ifMatch`/`requireAbsent` checked by asking Drive before the write |
+| Folders | PUT creates parents: guard per D13, D20 | explicit; a listing below a deleted folder is an empty 200 |
+| Large files | upload sessions, chunks a multiple of 320 KiB | resumable upload, 256 KiB multiples (a smaller chunk ruins the session) |
+| Listing | walks folder by folder (no delta yet) | `listTree` is one paged query over the whole app data folder (`pageSize` ≤ 1000, `spaces=appDataFolder` required) |
+| Throttling | 429 + `Retry-After` (capped at 60 s) | 403/429 quota errors |
+
+Google Drive specifics (`driveProvider.js`):
+
+- **Duplicate names** (two devices create the same file at once): the oldest
+  `createdTime` wins, the rest are removed (a folder's contents move first).
+- **Few requests**: what a listing or own write showed (path, ID, md5, size) is
+  trusted for 5 minutes (`indexTtlMs`). A read is one request, a plain write one,
+  an update with an etag a look by ID plus the write. What Drive contradicts (404)
+  is forgotten. File IDs are reserved 100 at a time (`generateIds`) and reused
+  after a failed create (a repeated create is a 409).
+- **Listing lag** (measured 0.3 s): own writes and deletes are laid over listings
+  for 10 s (`listingGraceMs`); overlay entries the listing lacks are confirmed by ID.
+- **Deleting a folder** deletes its contents a second or two later. Meanwhile the
+  provider leaves out files whose parent is gone and sweeps any still listed later.
+- Google's latency is about 0.3 s per request.
+
+### Encryption
+
+```mermaid
+flowchart TB
+    First{"folder has<br/>_keycheck.json or _plain.json?"}
+    First -->|"neither, empty folder"| Choose["first device chooses:<br/>passphrase or plain"]
+    First -->|"neither, data from before any choice"| Blocked["blocked"]
+    First -->|"key check"| Ask["ask passphrase,<br/>verify against key check"]
+    First -->|"plain marker"| Plain["follow: unencrypted"]
+    Choose -->|"encrypted"| WK["write _keycheck.json"]
+    Choose -->|"plain"| WP["write _plain.json"]
+```
+
+- A folder has exactly one of key check or plain marker. Two devices choosing at
+  the same moment both fail and retry. The mode cannot be changed later: delete
+  the folder and start again.
+- Encrypted: key from the passphrase, kept in the OS keystore (`keyManager.js`).
+  **No recovery** for a forgotten passphrase, stated in the UI.
+- Format "NBE1" (`syncCrypto.js`): AES-256-GCM in 1 MiB chunks; key from
+  PBKDF2-HMAC-SHA256, 600,000 rounds. Each chunk is bound to its position, to
+  being the last, and to the file's path (`syncPathContext`: lowercased, NFC,
+  normalized slashes). Cut, repeated, reordered or moved content fails to decrypt.
+  An older version of the same file is not detected (would need version
+  counters or a signed manifest).
+- Visible to the service: file names (note and file ids), folders, sizes, etags.
+- **Folder check**: before each sync, `fullSync` calls the provider's optional
+  `verifyFolder()` (`cloudService.js`): it compares the key check or marker with
+  this device's key or choice. A folder deleted on the service, or set up with
+  another passphrase by a device that won a simultaneous setup, fails: the device
+  forgets key and mode (not the sign-in), the sync stops before listing anything,
+  and settings show the passphrase screen. Otherwise a device still holding its
+  key would fill a reset folder without a key check, which no new device could join.
+
+### Authentication
+
+- Authorization code + PKCE, `offline_access`. Access tokens last about an hour.
+- Desktop (Windows, Linux) receives the redirect on a loopback port; Android
+  through the deep-link plugin (`eu.noteberg.app://oauth/microsoft`; Google:
+  the reverse client ID as scheme, `com.googleusercontent.apps.<id>:/oauth2redirect`).
+- **Microsoft rotates the refresh token** on every refresh: the new one is saved
+  before it is used, and one refresh runs at a time across main thread and workers.
+  A lost rotated token means signing in again.
+- Google: one Cloud project `noteberg` with a Desktop client (loopback; Google
+  wants its client secret in the token request, which it does not treat as
+  confidential) and an Android client for `eu.noteberg.app`. Release keystore and
+  Play App Signing share one SHA-1, so one Android client covers both installs.
+  Both clients share one app data folder. Google does not rotate refresh tokens.
+- The Google consent screen must stay in Production: in Testing, refresh tokens
+  expire after 7 days.
+- Microsoft: one Azure registration "NoteBerg" (multi-tenant and personal, public
+  client), redirects `http://localhost` and the Android scheme.
+- Keep `@tauri-apps/api` and `@tauri-apps/plugin-deep-link` in step with the Rust
+  crates: a mismatched npm package breaks `tauri android build`.
+
+### Secrets and live tests
+
+- **Google Desktop client secret**: not in git. Put the Desktop client's JSON from
+  the Cloud Console at `secrets/google-desktop-client.json`; desktop builds embed
+  it (`vite.config.js`), the Nextcloud and Android builds need none. A file of
+  another client is refused; a build without it warns that Google Drive sign-in
+  will not work. Overrides: `GOOGLE_CLIENT_JSON` (path) or
+  `VITE_GOOGLE_DESKTOP_CLIENT_SECRET` (CI).
+- **Live contract runs** (opt-in, not in `npm run test`), in a throwaway
+  sub-folder deleted afterwards:
+
+  ```
+  node scripts/onedrive-live-login.mjs <token-file>
+  ONEDRIVE_LIVE_TOKEN_FILE=<token-file> npx vitest run src/modules/sync_providers/onedrive/onedriveProvider.live.test.js
+
+  node scripts/google-live-login.mjs <token-file>      # GOOGLE_LOGIN_HOST=localhost for a localhost redirect
+  GOOGLE_LIVE_TOKEN_FILE=<token-file> npx vitest run src/modules/sync_providers/googledrive/driveProvider.live.test.js
+  ```
+
+  With `ONEDRIVE_LIVE_RECORD=<file>` or `GOOGLE_LIVE_RECORD=<file>` they also
+  record the real answers the mocks imitate; compare them with
+  `__fixtures__/mockGraphServer.js` and `mockDriveServer.js`. In the Drive mock,
+  tests titled SEEN state what the real Drive did, ASSUMED ones are still guesses.
+
+### Tests
+
+| Layer | Checks |
+|---|---|
+| Provider contract | the contract above on every provider and on the encryption wrapper; itself tested with 33 broken variants, each claimed by a check |
+| Mock servers | stateful WebDAV mock; Graph mock checked against recorded real responses; Drive mock checked by the live run |
+| Cross-provider story | the same multi-sync story gives the same outcomes on Nextcloud, OneDrive, Drive (plain and encrypted) and the in-memory reference |
+| Regression net | 15 `nextcloudSync.*` test files and a golden wire trace: Nextcloud requests stay byte-identical |
+| OAuth | RFC 7636 PKCE vector, state check, rotation, one refresh, 401 then one retry, no `Origin`, resume after kill |
+| Crypto | format rebuilt with Node's crypto, tampering and truncation |
+| Capability gating | UI and engine react to flags only |
+
+A coverage threshold for `src/modules/sync_providers/**` in `vitest.config.js`
+keeps new provider code tested.
+
+### Open questions
+
+1. **Token and API requests from Rust instead of the WebView?** It would keep
+   tokens out of the WebView and drop the plugin's global `unsafe-headers`
+   switch, at the cost of native commands to maintain. The current way works and
+   is isolated in `onedrive/http.js`.
+2. **Delta feeds.** In the interface, but the engine takes a full listing. Worth
+   it on mobile data?
+3. **Rename the engine** (`nextcloudSync.js`): a separate mechanical commit, 49
+   files mention it.
+4. **Switching provider** uploads everything again (D17). Acceptable for large
+   note sets? Switching back to Nextcloud merges with what is still there.
+
+---
+
+## Remote folder structure
 
 ```
 /NoteBerg/
+  _keycheck.json or _plain.json              ← OneDrive and Google Drive only
   notebooks/
-    _tombstones.json                         ← global notebook deletion log
+    _tombstones.json                         ← deleted notebook IDs
     {notebookId}/
       _notebook.json                         ← notebook metadata
-      _tombstones.json                       ← note deletion log for this notebook
+      _tombstones.json                       ← deleted note IDs of this notebook
       notes/
         {noteId}.json                        ← full note JSON
         {noteId}_media/
-          {fileId}.pdf                       ← PDF binary (one per PDF note)
-          {fileId}.png                       ← image/media binaries
+          {fileId}.pdf                       ← one per source PDF (a note can use several)
+          {fileId}.png                       ← images, recordings
   quickNotes/
     _tombstones.json
     {noteId}.json
-    {noteId}_media/
-      {fileId}.pdf
+    {noteId}_media/{fileId}.{ext}
 ```
 
----
+## Local storage split
 
-## Local Storage Split (IndexedDB)
-
-Every note is split into two IndexedDB records by `splitNote()` in `storage.js`:
+`splitNote()` in `storage.js` stores each note as two records:
 
 | Store | Contents | Used for |
 |---|---|---|
-| `notes` (index) | id, title, modified, version, synced, lastSyncedEtag, deleted, purged, tags, media `[{id, name, type, size, deleted}]` (no fileId), recordings `[{id, name, duration, deleted}]` (no fileId) | Sync decisions, overview list |
-| `noteContent` (content) | strokes, content, media with fileIds and positions, recordings with fileIds, pdfSource, deletedMedia, tasks | Rendering, editing |
+| `notes` (index) | id, title, modified, version, synced, lastSyncedEtag, deleted, purged, tags, media `[{id, name, type, size, deleted}]`, recordings `[{id, name, duration, deleted}]` | sync decisions, overview |
+| `noteContent` | strokes, content, media and recordings **with fileIds** and positions, pdfSource, deletedMedia, tasks | rendering, editing |
 
-Key implication: **the index stub's media array has no `fileId`**. To get fileIds for binary file operations, `getRawNote()` must be called to load the full content record.
+The index has **no `fileId`**: file operations must load the content record with
+`getRawNote()`.
 
----
+## Entry points
 
-## Entry Points
+| Trigger | Call |
+|---|---|
+| auto-sync (periodic, on change), app start | `performSync({ silent: true, preferNewer: true })`: conflicts resolved by timestamp |
+| sync button | `performSync({ silent: false, skipConflictResolution: false })` |
 
-### Auto-sync (periodic / on data change)
-`performSync({ silent: true, preferNewer: true })`
+## performSync (`sync.js`)
 
-### Manual sync (user button)
-`performSync({ silent: false, skipConflictResolution: false })`
+1. Return `null` if a sync runs or nobody is signed in.
+2. Load index stubs: `getAllNotebooksForSync()`, `getAllNoteMetadataForSync()`.
+3. `fullSync()` returns `{uploaded, downloaded, noteEtagsToUpdate, conflicts, notebooksToDelete, notesToDelete}`.
+4. Conflicts: automatic (newer wins) with `preferNewer`, else a dialog per
+   conflict; then sync again.
+5. Mark uploads synced: `saveNotebook({...nb, synced: true})`; notes by
+   `updateNoteEtag(id, etag)` (index only, no `datachange`).
+6. Save downloads: merge if the local note changed *during* the sync; only update
+   the etag if version and `modified` are equal; else `saveNote`. Strip
+   `_currentFileEtag` (and a legacy `thumbnail`).
+7. Update etags that changed without newer content (oscillation).
+8. Remove notebooks and notes deleted remotely.
+9. Dispatch `datachange` and `sync-conflicts`.
 
-### On app startup
-`performSync({ silent: true, preferNewer: true })` — conflicts auto-resolved by timestamp
+## fullSync (`nextcloudSync.js`)
 
----
+### 1. Remote state
 
-## performSync() — Step by Step (`sync.js`)
+`verifyFolder()` first where the provider has it (§ Encryption). Then one
+`listTree` of `/NoteBerg/` with etag and mtime (Nextcloud: one `PROPFIND
+Depth: infinity`, falling back to a walk per folder). The only full scan.
 
-1. **Guard:** Return `null` if already syncing or not authenticated.
-2. **Load local state:** `getAllNotebooksForSync()` + `getAllNoteMetadataForSync()` (index stubs only — no content).
-3. **Call `fullSync()`** — returns `{uploaded, downloaded, noteEtagsToUpdate, conflicts, notebooksToDelete, notesToDelete}`.
-4. **Resolve conflicts:**
-   - `preferNewer=true` (startup/auto): newer timestamp wins automatically; re-sync.
-   - `preferNewer=false` (manual): show UI dialog per conflict; user picks local or remote; re-sync.
-5. **Mark uploaded items as synced:**
-   - Notebooks: `saveNotebook({...notebook, synced: true})`.
-   - Notes: `updateNoteEtag(id, etag)` — index-only write, no content change, no `datachange` event.
-6. **Save downloaded items:**
-   - Race-condition check: if local was modified *during* this sync, attempt merge rather than overwrite.
-   - If version/modified identical to local: just update etag (`updateNoteEtag`).
-   - Otherwise: `saveNote(downloadedNote)`.
-   - Strip `_currentFileEtag` from downloaded notes before saving (also strips a legacy `thumbnail` field defensively, though notes no longer carry one — see [architecture_design.md](architecture_design.md#overview-thumbnails)).
-7. **Update etags** for notes where the server etag changed but content was not actually newer (etag oscillation).
-8. **Process deletions:** Remove locally any notebooks/notes deleted on remote.
-9. **Dispatch events:** `datachange` if content changed; `sync-conflicts` if unresolved conflicts.
-
----
-
-## fullSync() — Step by Step (`nextcloudSync.js`)
-
-### Step 1 — Fetch remote state
-Single `PROPFIND Depth:infinity` on `/NoteBerg/`. Returns every file/folder with etag and mtime. This is the **only** network call that scans the full tree.
-
-### Step 2 — Classify notebooks
-For each local notebook and each remote notebook, decide:
+### 2. Notebooks
 
 | Situation | Action |
 |---|---|
-| Local purged | Queue upload (delete remote + write tombstone) |
-| Local only, not in tombstone | Re-upload (self-heal: was never synced or remote lost it) |
-| Local only, in remote tombstone | If locally modified: restore (re-upload). If clean: delete locally. |
-| Remote only | Queue download |
-| Both sides, local modified (`synced=false`) | Queue upload |
-| Both sides, remote etag changed | Queue download |
-| Both sides, no changes | Skip |
+| local purged | delete remote, write tombstone |
+| local only, not tombstoned | upload (self-heal) |
+| local only, tombstoned | modified: restore (upload); clean: delete locally |
+| remote only | download |
+| both, local modified | upload |
+| both, remote etag changed | download |
+| both unchanged | skip |
 
-### Step 3 — Classify notes
-Same pattern as notebooks, with additions:
+### 3. Notes
+
+As notebooks, plus:
 
 | Situation | Action |
 |---|---|
-| Both modified, local carries `restoredAt` | **Restored from a backup and not uploaded since — local wins outright.** Uploaded as-is with the remote etag as the `If-Match` base. A merge would re-apply the server's strokes and `deletedStrokes` and undo the restore. `updateNoteEtag()` clears the marker once the upload lands. See [backup_restore_design.md §5.6](backup_restore_design.md). |
-| Both modified, local is locally encrypted | `attemptMergeEncrypted()`: decrypt on the main thread (where the key is), then `attemptMerge()` as for a plain note; the merged note is saved (re-encrypted by `saveNote`) and queued. Falls back to local-wins only when the app is locked or the note cannot be decrypted. |
-| Both modified (conflict) | `attemptMerge()`. If merge succeeds: save locally + queue upload. If fails: add to conflicts list. |
-| Remote etag changed, but `remote.modified === local.modified` | **Etag oscillation** — accept new etag via `noteEtagsToUpdate` without downloading. |
-| Remote version < local version (stale fork) | Attempt merge even though local `synced=true` (via `attemptMergeEncrypted()` for an encrypted local). |
+| both modified, local has `restoredAt` | **local wins** (restored from backup, not uploaded since): uploaded with the remote etag as `If-Match` base; a merge would undo the restore. Marker cleared by `updateNoteEtag()`. See [backup_restore_design.md](backup_restore_design.md) §5.6 |
+| both modified, local note locally encrypted | `attemptMergeEncrypted()`: decrypt on the main thread, merge, save (re-encrypted), queue. Local wins only when locked or undecryptable |
+| both modified | `attemptMerge()`: success → save and queue upload; failure → conflict list |
+| remote etag changed, `modified` equal | etag oscillation: take the etag, no download |
+| remote version lower (stale fork) | merge even though local is synced |
 
-`attemptMerge()` itself still refuses an encrypted note, because it must stay safe to call from the Web Worker, which holds no key. Before `attemptMergeEncrypted()` existed, both encrypted branches fell straight back to local-wins, silently discarding the other device's strokes, media and recordings on every sync.
+`attemptMerge()` refuses encrypted notes because it must run in the Web Worker,
+which has no key.
 
-### Step 4 — Upload
-Runs concurrently (5 notes at a time):
+### 4. Upload (5 notes at a time)
 
 ```
-For each note to upload:
-  1. decryptNoteFields()           — unwrap local encryption if enabled (per field, see below)
-  2. syncNoteMedia()               — upload binary files (see below)
-  3. cleanupOrphanedMedia()        — delete remote files no longer referenced
-  4. Strip internal fields         — remove synced, lastSyncedEtag, encrypted, _currentFileEtag,
-                                     previousNotebookId, restoredAt (and legacy thumbnail, if present)
-  5. PUT note JSON                 — with If-Match: {etag} header. A 412
-     (remote changed since our last sync) FAILS the upload — the note stays
-     synced=false so the next cycle downloads + merges + re-uploads. It is
-     NEVER force-overwritten (that would silently lose the concurrent remote
-     edit; see the 412-recovery requirement below and commit e809876).
+1. decryptNoteFields()      unwrap local encryption, per field
+2. syncNoteMedia()          upload binaries
+3. cleanupOrphanedMedia()   delete remote files no longer referenced
+4. strip internal fields    synced, lastSyncedEtag, encrypted, _currentFileEtag,
+                            previousNotebookId, restoredAt
+5. PUT note JSON            If-Match: {etag}
 ```
 
-**Fields that cannot be decrypted are taken from the server.** `decryptNoteFields()` decrypts each field independently and reports the ones it could not decrypt (a key this client no longer holds), instead of failing the whole note. Before, one bad field failed the note's upload on every sync, forever. It throws only when the app is locked.
+A **412 fails the upload**; the note stays `synced=false`, and the next sync
+downloads, merges and uploads again. It is never force-overwritten (that would
+lose the concurrent remote edit).
 
-Such a field holds no local edits: `saveNote` re-encrypts every field it writes with the current key, so whatever the user changed is in fields that decrypt. The upload therefore keeps both sides. `fillUndecryptableFieldsFromServer()` downloads the server's copy of the note (one extra GET, only on this path, because `fullSync` usually holds just a stub of an unchanged remote note) and takes the failed fields from it. The new edits go up from this device, and the result is also saved locally, which re-encrypts the recovered fields with the current key.
+**Fields that cannot be decrypted** (a key this device no longer has) are taken
+from the server: `decryptNoteFields()` reports them instead of failing the note
+(which would fail every sync forever); it throws only when locked. Such a field
+holds no local edits, since `saveNote` re-encrypts everything it writes.
+`fillUndecryptableFieldsFromServer()` fetches the server copy (one extra GET):
 
 | Server copy | Outcome |
 |---|---|
-| Has the field | Field taken from the server; upload proceeds; local copy healed |
-| Missing (404), unreadable, or lacks the field | Uploaded with the field empty — there is no copy left to keep |
-| Cannot be fetched (network, 5xx) | Upload skipped this cycle; note stays `synced=false` and retries next sync |
+| has the field | taken from the server, upload proceeds, local copy healed |
+| 404, unreadable or without the field | uploaded with the field empty |
+| unreachable (network, 5xx) | upload skipped, retried next sync |
 
-`attemptMergeEncrypted()` applies the same rule from the remote note it already holds, before merging, so an empty local value cannot win a merge. Known gap: a moved note's old server file is deleted before upload, so a moved note with an unreadable field goes up with it empty. A field the user edited *while* it was unreadable (e.g. new strokes drawn after the old ones failed to load) decrypts fine and is uploaded as it is, with only the new content.
+`attemptMergeEncrypted()` applies the same rule before merging. Known gap: a
+moved note's old server file is deleted before the upload, so a moved note with
+an unreadable field goes up with it empty.
 
-### Step 4b — Legacy PDF healing
-Finds notes that have `pdf-page` media items but no `pdfSource` field (created before `pdfSource` tracking was introduced). For each:
-1. Load full note content.
-2. Call `syncNoteMedia()` to upload the PDF binary if missing.
-3. Patch `pdfSource` on the local note so it is treated correctly in future syncs.
+### 4b. Legacy PDF healing
 
----
+Notes with `pdf-page` items but no `pdfSource` (written by old versions): load
+content, `syncNoteMedia()`, set `pdfSource`.
 
-## syncNoteMedia() — Binary File Upload
+## Media
 
-Called during upload for every note being synced.
+**Upload** (`syncNoteMedia`, every uploaded note):
 
-```
-1. Skip if note.media is an encrypted blob (not an array).
-2. Ensure folder chain exists:
-     createFolder(/NoteBerg/notebooks/{notebookId})      ← 405 = already exists, OK
-     createFolder(/NoteBerg/notebooks/{notebookId}/notes)
-     createFolder(/NoteBerg/notebooks/{notebookId}/notes/{noteId}_media)
-3. List existing remote files in media folder.
-4. Build deduplicated file list:
-     note.media items (by fileId — pdf-page pages all share one fileId)
-     + note.pdfSource
-     + note.recordings
-5. For each unique fileId:
-     - getFile(fileId) from IndexedDB
-     - Skip if already on remote (by filename)
-     - Queue upload
-6. Upload in batches of 3 (MEDIA_UPLOAD_CONCURRENCY).
-```
+1. Skip if `note.media` is an encrypted blob.
+2. Create the folder chain `{notebookId}/notes/{noteId}_media` (405 = exists).
+3. List the media folder.
+4. Unique fileIds of `note.media` (the pages of one PDF share one; blank pages
+   have none), `pdfSource` and `recordings`.
+5. Upload what is missing, 3 at a time.
 
-**Key point for PDF notes:** A 500-page PDF creates 500 `pdf-page` entries in `note.media` but they all share one `fileId` (the PDF binary). Deduplication collapses this to a single file upload/check.
+A 500-page PDF is 500 `pdf-page` items and one file: deduplication matters.
 
----
+**Download** (`downloadNoteMedia`, after a note's JSON): for each unique fileId
+not in IndexedDB, find it in the media folder listing, download, `saveFile`.
 
-## downloadNoteMedia() — Binary File Download
+**Missing files** (`mediaCheckQueue`): notes not downloaded (unchanged etag) are
+still checked for missing binaries (new install, cleared storage). A note enters
+when its stub has non-empty or encrypted `media`, a non-deleted or encrypted
+`recordings`, or a `pdfSource`. Then: skip if the remote media folder is empty,
+`getRawNote()`, decrypt if locally encrypted, `downloadNoteMedia()`. The gate errs
+towards looking: a false positive costs one check, a false negative loses the
+files (the stub has no fileIds and encrypted fields are blobs).
 
-Called after downloading a note's JSON.
-
-```
-1. Build deduplicated file list (same dedup logic as upload).
-2. For each unique fileId:
-     - checkFileExists(fileId) in IndexedDB — skip if present
-     - Find matching remote file (fileId prefix match in media folder listing)
-     - Download binary
-     - saveFile(blob, fileId) to IndexedDB
-```
-
----
-
-## mediaCheckQueue — Missing File Recovery
-
-For notes whose JSON was **not** downloaded (etag unchanged, note considered up-to-date), the sync still checks whether their binary files are present locally. This handles the case of a fresh install or cleared local storage.
-
-```
-Condition to enter queue (from index stub) — any of:
-  note.media is a non-empty array, or an encrypted {data, iv} blob
-  note.recordings has any non-deleted entry, or is an encrypted blob
-  note.pdfSource is set
-
-For each queued note (concurrency = 5):
-  1. Check if remote media folder has any files (remoteMediaMap).
-     If no remote files: skip (nothing to download).
-  2. getRawNote() — load full content to get fileIds.
-  3. If locally encrypted: decryptNoteLocally() first.
-  4. downloadNoteMedia() — download any missing binaries.
-```
-
-**Why `getRawNote()` is needed:** The index stub's media array has no `fileId`. The full content record is required before any file download can happen.
-
-**Why the gate errs toward looking:** the stub is the *index* entry, and `splitNote()` strips `fileId` from the index copy of `recordings`; on an encrypted note `media`/`recordings` are blobs, not arrays. The old condition (`media.length > 0` or a recording *with* `fileId`) therefore let no recording-only note and no encrypted note through, so their binaries were never fetched. A false positive costs one cheap check; a false negative loses the binaries for good. Likewise step 3: `getRawNote()` does not decrypt, and every check in `downloadNoteMedia()` is array-shaped.
-
----
+The in-flight media byte budget (`MAX_INFLIGHT_MEDIA_BYTES`, 64 MiB) bounds
+concurrent bytes, not requests: five 1000-page PDFs at once would kill the
+Android WebView.
 
 ## Tombstones
 
-Tombstones record deletions so other devices know to remove items they already downloaded.
+| File | Holds |
+|---|---|
+| `notebooks/_tombstones.json` | deleted notebook IDs |
+| `notebooks/{id}/_tombstones.json` | deleted note IDs of that notebook |
+| `quickNotes/_tombstones.json` | deleted quick note IDs |
 
-| File | Scope | Contents |
-|---|---|---|
-| `/NoteBerg/notebooks/_tombstones.json` | Global | List of deleted notebook IDs |
-| `/NoteBerg/notebooks/{id}/_tombstones.json` | Per notebook | List of deleted note IDs in that notebook |
-| `/NoteBerg/quickNotes/_tombstones.json` | Quick notes | List of deleted quick note IDs |
+Purging a note deletes its file and media folder and appends its ID. A device
+holding a tombstoned note deletes it if unmodified, otherwise uploads it again.
 
-When a note is purged locally:
-1. Remote note file is deleted.
-2. Remote media folder is deleted.
-3. Note ID is appended to the notebook's tombstone file.
+## Merge (`attemptMerge`)
 
-When downloading: if a note is in the remote tombstone and the local copy is unmodified (`synced=true`), it is deleted locally. If the local copy was modified, it is restored (re-uploaded).
-
----
-
-## Conflict Resolution (`attemptMerge`)
-
-Returns `null` (unresolvable conflict) when:
-- Either side is locally encrypted. (`fullSync` decrypts first via `attemptMergeEncrypted()`, so on the main thread this only blocks a merge while the app is locked.)
-- Either side has encrypted content blobs.
-- Local is a metadata stub with `hasStrokes=true` but no actual strokes loaded.
-
-Otherwise merges field by field (`noteMerge.js`, pure code; the same merge serves the native sync, the Nextcloud app's write path, the open editor and the storage worker). A text divergence never costs the other side its strokes, media or tasks, and the result does not depend on which side is "local".
+Returns `null` (conflict) when a side is locally encrypted (on the main thread
+only while locked), has encrypted content blobs, or is a stub with
+`hasStrokes=true` but no strokes loaded. Otherwise `noteMerge.js` (pure code, used
+by native sync, the Nextcloud app, the open editor and the storage worker) merges
+field by field; the result does not depend on which side is local:
 
 | Field | Strategy |
 |---|---|
-| title, background, pen presets, PDF source | The value with the larger stamp in `fieldVersions` |
-| content (text) | Three-way merge against the stored baseline (`noteBase` store, `textMerge.js`): blocks and table rows are aligned, changes to different blocks are combined, and text boxes are matched by id. When both sides changed the same block, both are kept and the non-primary one is marked with a conflict hint. Never returns `null`. Without a baseline the sides are aligned directly, and blocks found on one side only are kept |
-| strokes, media, tasks, recordings | Per element: an id on one side only is kept; an id deleted on either side stays deleted unless the surviving copy restores it; an id on both sides takes the copy with the larger version stamp (`hlc.js`). Notes without stamps fall back to the newer note |
-| tags | Union set |
+| title, background, pen presets, PDF source, page format | larger stamp in `fieldVersions` |
+| content (text) | three-way merge against `noteBase` (`textMerge.js`): blocks and table rows aligned, different blocks combined, boxes matched by id; same block changed on both sides: both kept, one marked. Never `null` |
+| strokes, media, tasks, recordings | per element: one side only → kept; deleted on either side → deleted unless the survivor restores it; both → larger version stamp (`hlc.js`) |
+| tags | union |
 
-The baseline is written only at sync boundaries (after an upload, after a download is saved), never by local edits. See [notebook_sharing_design.md § 10](notebook_sharing_design.md) for the merge design and the live updates of an open note.
+`noteBase` is written only at sync boundaries. Merge design and live updates:
+[notebook_sharing_design.md](notebook_sharing_design.md) §10.
 
+## Etag oscillation
 
----
-
-## Etag Oscillation Fix
-
-Nextcloud sometimes alternates between two etag values for the same unchanged file (a server-side versioning artifact). Detected when:
-- Remote etag differs from local `lastSyncedEtag`
-- But `remote.modified === local.modified`
-- And local is not modified (`synced=true`)
-
-Resolution: accept the new etag via `updateNoteEtag()` without downloading. No content transfer occurs.
-
----
+Nextcloud sometimes alternates two etags for an unchanged file. When the remote
+etag differs from `lastSyncedEtag` but `modified` is equal and the local note is
+synced, the new etag is taken without downloading.
 
 ## Concurrency
 
-| Operation | Concurrency |
+| Operation | At once |
 |---|---|
-| Notebook uploads | 5 |
-| Note uploads | 5 |
-| Note downloads | 5 |
-| Media file uploads | 3 |
-| mediaCheckQueue | 5 |
-| Purged note deletions | 5 |
+| notebook uploads, note uploads, note downloads | 5 |
+| media uploads | 3 |
+| `mediaCheckQueue`, purged note deletions | 5 |
 
----
+## Known gaps
 
-## Known Edge Cases and Fragile Areas
-
-### PDF notes with many pages
-- 500 pages = 500 `pdf-page` entries in `note.media`, but only **1 binary file** (`pdfSource`).
-- All media entries share the same `fileId` — deduplication is critical or the sync loops 500× over one file.
-- `deletedMedia` accumulates entries when a PDF is removed; these are never purged and grow the note JSON permanently.
-
-### Legacy PDF notes (no `pdfSource`)
-- Notes created before `pdfSource` field was introduced have `pdf-page` items with `fileId` in content but `pdfSource = null` in the index.
-- The "healing" block in Step 4b patches these. It requires the notes folder chain to already exist on the remote — if it does not, `createFolder()` gets a 409 Conflict. `syncNoteMedia()` now creates the full parent chain before the media folder to avoid this.
-
-### Self-heal of a plain note whose notebook folder is missing (latent gap)
-- Design intent (Step 2 / Step 3 "self-heal"): a locally-modified note that is
-  missing on the remote should be re-uploaded, recreating structure as needed.
-- Actual behavior: `syncNoteMedia()` creates the `{notebookId} → notes → _media`
-  folder chain **only for notes that have media/pdf/recordings** — it returns
-  early (before any `createFolder`) for a plain text/stroke note. So uploading a
-  plain note into a notebook folder that does not exist on the server returns
-  **409 Conflict** and the upload fails.
-- Consequence: the note is **not lost** — it stays `synced=false` and retries —
-  but it will keep failing until the notebook folder is (re)created, e.g. by a
-  notebook sync or a media-bearing note in the same notebook. A note orphaned by
-  a remote notebook purge (notebook deleted on another device) therefore cannot
-  self-heal on its own.
-- This is a real gap between design ("self-heal re-uploads") and code, flagged
-  rather than encoded as correct. Fix would be to ensure the parent folder chain
-  in the note-JSON upload path too (not only in `syncNoteMedia`).
-
-### Race conditions during sync
-- `performSync` snapshots local state before calling `fullSync`.
-- After fullSync returns, each downloaded note is compared against current local state.
-- If the note was modified locally *during* the sync, `attemptMerge` is tried rather than overwriting.
-
-### Android / Nextcloud WebView WASM restriction
-- Nextcloud's CSP blocks `WebAssembly.instantiate()` (no `wasm-unsafe-eval`).
-- PDF.js JBig2 decoder falls back to an inlined pure-JS build (`jbig2_nowasm_fallback.js`) that is patched into the worker blob at build time to avoid the dynamic `import()` that would also be blocked by CSP.
+- **`deletedMedia` grows**: removing a PDF adds an entry per page; never pruned.
+- **Self-heal of a plain note whose notebook folder is missing**: only
+  `syncNoteMedia()` creates the folder chain, and it returns early for notes
+  without media. Such a note's upload fails with 409 and retries until the folder
+  exists again (a notebook sync or a note with media). A note orphaned by a remote
+  notebook purge cannot heal alone. Fix: create the folder chain in the note
+  upload too.
+- **Nextcloud app CSP** blocks `WebAssembly.instantiate()`: pdf.js's JBig2 decoder
+  uses an inlined pure-JS build (`jbig2_nowasm_fallback.js`) patched into the
+  worker at build time.

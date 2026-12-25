@@ -100,6 +100,18 @@ describe("showBackupPasswordDialog", () => {
     );
   });
 
+  it("focuses the first field, but not once typing has moved on to the confirm field", async () => {
+    showBackupPasswordDialog();
+    await flush();
+    expect(document.activeElement.id).toBe("backup-password");
+
+    document.body.innerHTML = "";
+    showBackupPasswordDialog();
+    overlay().querySelector("#backup-password-confirm").focus();
+    await flush();
+    expect(document.activeElement.id).toBe("backup-password-confirm");
+  });
+
   it("resolves null on Escape", async () => {
     const result = showBackupPasswordDialog();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));

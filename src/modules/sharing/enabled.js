@@ -38,9 +38,21 @@ function write(key, value) {
   }
 }
 
-/** Whether sharing is on: released, and turned on by the user. */
+let providerAllowsSharing = () => true;
+
+/**
+ * Tell this module whether the sync provider in use can share notebooks. The
+ * provider registry installs it (sync_providers/registry.js); it is a hook so
+ * that this file, which the Nextcloud app build also uses, imports no provider.
+ * @param {() => boolean} allows
+ */
+export function setProviderAllowsSharing(allows) {
+  providerAllowsSharing = allows;
+}
+
+/** Whether sharing is on: released, allowed by the provider, and turned on by the user. */
 export function isSharingEnabled() {
-  if (!SHARING_ENABLED) return false;
+  if (!SHARING_ENABLED || !providerAllowsSharing()) return false;
   return read(SHARING_PREF_KEY) === "true";
 }
 
@@ -51,7 +63,7 @@ export function isSharingEnabled() {
  * would be read as the user's own and synced (even deleted) as such.
  */
 export function isForeignGuardActive() {
-  if (!SHARING_ENABLED) return false;
+  if (!SHARING_ENABLED || !providerAllowsSharing()) return false;
   return isSharingEnabled() || read(SHARING_EVER_KEY) === "true";
 }
 

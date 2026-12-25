@@ -1,31 +1,19 @@
 # Stage CHANGELOG.md into the Nextcloud app package.
 #
-# The Nextcloud App Store reads release notes from appinfo/CHANGELOG.md inside
-# the uploaded archive, and only shows a section whose heading version matches
-# the <version> in info.xml. Our working changelog heads the current release as
-# "## [Unreleased] - 0.5.40" (or an older version once released), so a verbatim
-# copy would never match and the store silently shows no release notes.
+# The Nextcloud App Store reads release notes from <app_id>/CHANGELOG.md at the
+# top level of the uploaded archive (NOT appinfo/CHANGELOG.md).
 #
-# The store's parser (nextcloudappstore) matches release headings with the
-# regex ^## (\d+\.\d+\.\d+) — the version immediately after "## ", WITHOUT
-# brackets — while nightly/pre-release builds fall back to a SEPARATE regex,
-# ^## \[Unreleased\], which DOES require brackets. A Keep-a-Changelog style
-# heading like "## [0.5.41] - 2026-08-19" therefore matches neither regex once
-# stamped with a real version: it shows up fine during RC/beta builds (still
-# "[Unreleased]", matches the pre-release regex) but silently shows no release
-# notes on the final stable build, where the brackets make it fail the stable
-# regex. So the staged heading must drop the brackets entirely.
+# The store's parser (nextcloudappstore/api/v1/release/parser.py :: parse_changelog):
+#   - Stable releases (no "-" in info.xml <version>): matches release headings
+#     with ^## (?:\[)?(?:v)?(\d+\.\d+(\.\d+)?) equal to <version>.
+#   - Pre-releases / nightlies ("-" in <version>, e.g. 0.5.45-beta.1, 0.5.45-rc.1):
+#     looks up the section under ^## \[Unreleased\].
 #
-# This rewrites an "[Unreleased]" top heading to the packaged version on the way
-# in. Only the staged copy is touched; CHANGELOG.md in the repo is never
-# modified.
-#
-# If the top section names a DIFFERENT version instead, the build fails: that
-# means no section describes the release being packaged, and renaming would ship
-# the previous release's notes under the new number.
-#
-# The store matches the plain semver, so a pre-release suffix in info.xml
-# ("0.5.40-RC.2") is reduced to its base ("0.5.40") for the heading.
+# In the staged copy (CHANGELOG.md in the repo is never modified):
+#   - Stable build + [Unreleased] top heading -> rewritten to "## <baseVer> - <today>".
+#   - Pre-release build + [Unreleased] top heading -> kept as-is (matches ^## \[Unreleased\]).
+#   - Pre-release build + matching version heading -> rewritten to "## [Unreleased]".
+#   - Top section naming a DIFFERENT version -> fails the build.
 
 param(
     [Parameter(Mandatory = $true)][string]$Destination
@@ -38,40 +26,34 @@ if (-not (Test-Path $source)) {
     throw "$source not found - cannot stage the Nextcloud changelog."
 }
 
-$ncver = (Select-Xml -Path appinfo/info.xml -XPath "//version").Node.InnerText
-# "0.5.40-RC.2" -> "0.5.40". The store keys release notes off the base version.
+$ncver = (Select-Xml -Path appinfo/info.xml -XPath "//version").Node.InnerText.Trim()
+# "0.5.45-beta.1" -> baseVer "0.5.45", isPreRelease $true.
 $baseVer = [regex]::Match($ncver, '^\d+\.\d+\.\d+').Value
 if (-not $baseVer) {
     throw "Could not parse a semver from info.xml <version> '$ncver'."
 }
+$isPreRelease = $ncver.Contains("-")
 
 $lines = Get-Content $source -Encoding utf8
 $today = Get-Date -Format "yyyy-MM-dd"
 
-# Find the first "## [...]" section heading - that is the release being shipped.
+# Find the first release section heading - that is the release being shipped.
 $idx = -1
 for ($i = 0; $i -lt $lines.Count; $i++) {
-    if ($lines[$i] -match '^##\s+\[') { $idx = $i; break }
+    if ($lines[$i] -match '^##\s+(?:\[|\d+\.\d+\.\d+)') { $idx = $i; break }
 }
 if ($idx -lt 0) {
-    throw "No '## [...]' section heading found in $source."
+    throw "No release section heading found in $source."
 }
 
 $heading = $lines[$idx]
-$headingVer = [regex]::Match($heading, '^##\s+\[(\d+\.\d+\.\d+)\]').Groups[1].Value
+$headingVer = [regex]::Match($heading, '^##\s+\[?(\d+\.\d+\.\d+)\]?').Groups[1].Value
 
-if ($headingVer -eq $baseVer) {
-    # Already a proper dated heading for this version - leave it untouched so a
-    # real release date is not overwritten with today's date on a rebuild.
-    Write-Host "Changelog top section already matches $baseVer - keeping '$heading'."
-}
-elseif ($headingVer) {
+if ($headingVer -and ($headingVer -ne $baseVer)) {
     # The newest section is for a DIFFERENT version, so the changelog has no
-    # section describing what is being packaged. Renaming it would publish the
-    # previous release's notes under the new version number - silently wrong,
-    # and only visible after the release is live. Fail the build instead.
+    # section describing what is being packaged. Fail the build instead.
     throw @"
-Changelog/version mismatch: the newest section in $source is [$headingVer], but appinfo/info.xml declares $baseVer.
+Changelog/version mismatch: the newest section in $source is [$headingVer], but appinfo/info.xml declares $ncver.
 
 There is no changelog section describing $baseVer, so the Nextcloud App Store would show the wrong release notes.
 
@@ -80,10 +62,23 @@ Fix one of the two:
   * correct the <version> in appinfo/info.xml if $headingVer is what you meant to ship.
 "@
 }
+
+if ($isPreRelease) {
+    if ($heading -match '^##\s+\[Unreleased\]') {
+        Write-Host "Pre-release ${ncver}: keeping '$heading' for Nextcloud App Store."
+    }
+    else {
+        $lines[$idx] = "## [Unreleased]"
+        Write-Host "Pre-release ${ncver}: rewrote '$heading' -> '$($lines[$idx])'"
+    }
+}
+elseif ($headingVer -eq $baseVer) {
+    # Already a proper dated heading for this version - leave it untouched so a
+    # real release date is not overwritten with today's date on a rebuild.
+    Write-Host "Changelog top section already matches $baseVer - keeping '$heading'."
+}
 else {
-    # An [Unreleased] heading: this is the expected path. Stamp it with the
-    # packaged version, unbracketed, so it matches the store's stable-release
-    # regex ^## (\d+\.\d+\.\d+) - see note above.
+    # Stable build with an [Unreleased] heading: stamp it with the packaged version.
     $lines[$idx] = "## $baseVer - $today"
     Write-Host "Rewrote changelog heading: '$heading' -> '$($lines[$idx])'"
 }

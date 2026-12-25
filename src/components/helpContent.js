@@ -24,6 +24,7 @@ const KEYS = [
   "firstImage",
   "markAsTask",
   "firstTextBox",
+  "firstPages",
 ];
 
 export function getHelpContent() {

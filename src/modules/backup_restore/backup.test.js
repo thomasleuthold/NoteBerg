@@ -230,6 +230,41 @@ describe("archive layout", () => {
     warn.mockRestore();
   });
 
+  it("skips a file encrypted with another key, and still backs up everything else", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    store.seedNotebook(makeNotebook());
+    store.seedFile("img-1", png());
+    store.seedUnreadableFile("old-key");
+    store.seedNote(
+      makeNote({
+        media: [
+          { id: "m1", fileId: "old-key" },
+          { id: "m2", fileId: "img-1" },
+        ],
+      }),
+    );
+    store.seedNote(makeNote({ id: "note-2" }));
+
+    const { names, manifest } = await backupToMemory();
+
+    expect(names).toContain("notebooks/nb-1/notes/note-1_media/img-1.png");
+    expect(names).toContain("notebooks/nb-1/notes/note-1.json");
+    expect(names).toContain("notebooks/nb-1/notes/note-2.json");
+    expect(names.some((n) => n.includes("old-key"))).toBe(false);
+    expect(manifest.counts.files).toBe(1);
+    expect(warn.mock.calls.some(([message]) => message.includes("old-key"))).toBe(true);
+    warn.mockRestore();
+  });
+
+  it("fails while the app is locked, rather than leaving files out", async () => {
+    store.seedNotebook(makeNotebook());
+    store.seedFile("img-1", png());
+    store.lockFiles(["img-1"]);
+    store.seedNote(makeNote({ media: [{ id: "m1", fileId: "img-1" }] }));
+
+    await expect(backupToMemory()).rejects.toThrow("locked");
+  });
+
   it("strips sync-tracking fields and writes notes decrypted", async () => {
     store.seedNotebook(makeNotebook({ restoredAt: 5 }));
     store.seedNote(makeNote({ restoredAt: 5 }));

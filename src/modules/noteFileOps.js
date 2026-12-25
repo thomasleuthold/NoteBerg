@@ -41,6 +41,7 @@ const MERGED_FIELDS = [
   "background",
   "penPresets",
   "pdfSource",
+  "pageFormat",
   "recognition",
   "hasRecognition",
 ];

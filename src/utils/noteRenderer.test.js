@@ -20,6 +20,7 @@ import {
   getMarkerPalette,
   getPressureWidth,
   getStrokeBounds,
+  getStrokeWidthRuns,
   getThemePalette,
   renderNotePreview,
 } from "./noteRenderer.js";
@@ -78,6 +79,38 @@ describe("getPressureWidth", () => {
     expect(getPressureWidth(-5, 4)).toBeGreaterThan(0);
     expect(getPressureWidth(99, 4)).toBe(getPressureWidth(1, 4));
     expect(getPressureWidth(undefined, 4)).toBeGreaterThan(0);
+  });
+});
+
+describe("getStrokeWidthRuns", () => {
+  const stroke = (pressure, overrides = {}) => ({
+    x: pressure.map((_, i) => i * 10),
+    y: pressure.map(() => 0),
+    pressure,
+    ...overrides,
+  });
+
+  it("covers every curve once, in order, starting a run where the width changes", () => {
+    // Curve i bends around point i; the last one ends the stroke.
+    expect(getStrokeWidthRuns(stroke([0.2, 0.2, 0.2, 0.8, 0.8, 0.8]), 4)).toEqual([
+      { width: getPressureWidth(0.2, 4), from: 1, to: 2 },
+      { width: getPressureWidth(0.8, 4), from: 3, to: 5 },
+    ]);
+  });
+
+  it("averages the pressure of a two-point stroke", () => {
+    expect(getStrokeWidthRuns(stroke([0.2, 0.6]), 4)).toEqual([
+      { width: getPressureWidth(0.4, 4), from: 1, to: 1 },
+    ]);
+  });
+
+  it("gives markers and strokes without usable pressure one run at the nominal width", () => {
+    const uniform = [{ width: 4, from: 1, to: 2 }];
+    expect(getStrokeWidthRuns(stroke([0.1, 0.5, 0.9], { type: "marker" }), 4)).toEqual(uniform);
+    expect(getStrokeWidthRuns(stroke([0.1, 0.5, 0.9], { pressure: undefined }), 4)).toEqual(
+      uniform,
+    );
+    expect(getStrokeWidthRuns(stroke([0.1, 0.5, 0.9], { pressure: [0.5] }), 4)).toEqual(uniform);
   });
 });
 
@@ -143,6 +176,19 @@ describe("pressure stroke rendering", () => {
     for (let i = 1; i < widths.length; i++) {
       expect(widths[i]).toBeGreaterThanOrEqual(widths[i - 1]);
     }
+  });
+
+  it("bends around every point, also where the width changes", () => {
+    getTheme.mockReturnValue("light");
+    const ctx = ctxSpy();
+    const stroke = { x: [0, 10, 20, 30, 40], y: [0, 5, 0, 5, 0], width: 4, colorIndex: 0 };
+
+    drawStroke(ctx, { ...stroke, pressure: [0.2, 0.2, 0.8, 0.8, 0.8] });
+
+    // The control points: each inner point, then the last inner point again
+    // for the curve that ends the stroke.
+    const controlX = ctx.quadraticCurveTo.mock.calls.map(([x]) => x);
+    expect(controlX).toEqual([10, 20, 30, 30]);
   });
 
   it("actually applies the pressure range to a stroke", () => {

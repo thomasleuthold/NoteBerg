@@ -5,7 +5,7 @@
 
 import { APP_NAME, APP_VERSION_WITH_BUILD, PROJECT_URL } from "../config.js";
 import { changeLanguage, getCurrentLanguage, t } from "../i18n/index.js";
-import { isRatingSupported, openStoreListing } from "../modules/appRating.js";
+import { applyAnswer, isRatingSupported, openStoreListing } from "../modules/appRating.js";
 import { getAutoGainAggressiveness, setAutoGainAggressiveness } from "../modules/audioSettings.js";
 import { getCardSize, setCardSize } from "../modules/displayPrefs.js";
 import { resetAllHelp } from "../modules/helpGuidance.js";
@@ -23,6 +23,7 @@ import { getIcon } from "../utils/icons.js";
 import { showLicensesDialog } from "./licensesDialog.js";
 import { createLoadingIndicator } from "./loadingIndicator.js";
 import { showAlertDialog, showConfirmDialog, showTextPrompt } from "./modals.js";
+import { runManualSync } from "./syncProgressLine.js";
 
 /**
  * The Nextcloud build shows only the settings that actually apply there.
@@ -467,12 +468,25 @@ export async function renderSettings(container) {
   // The NC build has no connection to configure, so it neither renders the
   // sync section nor loads the module that backs it.
   let authenticated = false;
+  let nextcloudAuthenticated = false;
   let credentials = null;
   if (!IS_NEXTCLOUD) {
-    const { isAuthenticated, getStoredCredentials } = await loadNextcloudSync();
-    authenticated = await isAuthenticated();
-    credentials = await getStoredCredentials();
+    const nc = await loadNextcloudSync();
+    authenticated = await nc.isAuthenticated();
+    nextcloudAuthenticated = Object.hasOwn(nc, "isNextcloudAuthenticated")
+      ? await nc.isNextcloudAuthenticated()
+      : authenticated;
+    credentials = await nc.getStoredCredentials();
   }
+
+  // Which sync service is in use (Nextcloud, OneDrive or Google Drive), and the sections for it.
+  // Loaded on demand: the Nextcloud app build has no sync to choose.
+  const syncUi = IS_NEXTCLOUD ? null : await import("./syncProviderSection.js");
+  const syncState = syncUi ? await syncUi.loadSyncProviderState() : null;
+  const providerPickerHtml = syncUi ? syncUi.renderSyncProviderPicker(syncState) : "";
+  const cloudSectionHtml = syncUi ? syncUi.renderCloudSection(syncState) : "";
+  // The Nextcloud settings are for Nextcloud; with another provider they are hidden (not removed: the connection stays)
+  const nextcloudInactive = Boolean(syncState) && syncState.activeId !== "nextcloud";
   // Biometric authentication removed for performance
   const biometricCapability = { available: false };
   const biometricEnabled = false;
@@ -480,10 +494,10 @@ export async function renderSettings(container) {
   // Notebook sharing (preview). Native: part of the Nextcloud section, and only
   // possible with a connected account. Nextcloud app: a section of its own, since
   // there is no connection to set up.
-  const sharingNeedsAccount = !IS_NEXTCLOUD && !authenticated;
+  const sharingNeedsAccount = !IS_NEXTCLOUD && !nextcloudAuthenticated;
   const sharingDescKey = IS_NEXTCLOUD
     ? "settings.sharing.descApp"
-    : authenticated
+    : nextcloudAuthenticated
       ? "settings.nextcloud.sharingDesc"
       : "settings.nextcloud.sharingNeedsConnection";
   const sharingSettingRow = `
@@ -514,6 +528,19 @@ export async function renderSettings(container) {
 
   // Get encryption settings
   const encryptLocalData = (await getSetting("encrypt_local_data")) ?? false; // Default: disabled
+  // The plain-http opt-in, so the toggle below renders the stored choice. Only
+  // the native builds keep one: there the client-side check is the policy, and
+  // the user decides. On Nextcloud the administrator's allowlist is, so no
+  // per-user switch is offered — the client defers (endpointValidation.js).
+  // Skipped on Nextcloud: the toggle is not rendered there, so the lookup
+  // would be a WebDAV round trip for a value nothing reads.
+  let allowInsecureHttp = false;
+  if (!IS_NEXTCLOUD) {
+    const { ALLOW_INSECURE_HTTP_SETTING } = await import(
+      "../modules/recognition/endpointValidation.js"
+    );
+    allowInsecureHttp = (await getSetting(ALLOW_INSECURE_HTTP_SETTING)) === true;
+  }
   const { isMasterPasswordSet } = await import("../modules/masterPassword.js");
   const masterPasswordSet = await isMasterPasswordSet();
   // Recognition and provider configuration, read here so the sections can render
@@ -582,6 +609,16 @@ export async function renderSettings(container) {
 
   // The bundled local recognizer sidecar is Windows-only; the AI method works everywhere
   const isWindows = /windows/i.test(navigator.userAgent);
+  // Desktop Tauri platforms (Windows, Linux, macOS) compile in the local Rust MCP
+  // server; plain browsers, Android (whose UA also contains "Linux"), and iOS do not.
+  const isTauri =
+    typeof window !== "undefined" &&
+    (window.__TAURI_INTERNALS__ !== undefined || window.__TAURI__ !== undefined);
+  const isMcpSupported =
+    !IS_NEXTCLOUD &&
+    isTauri &&
+    !/android|iphone|ipad|ipod/i.test(navigator.userAgent) &&
+    /windows|linux|mac/i.test(navigator.userAgent);
 
   // Backup & restore exist only where there is a local IndexedDB corpus to
   // back up. Loaded on demand so the Nextcloud bundle never carries the
@@ -599,7 +636,7 @@ export async function renderSettings(container) {
   }
   const hasLocalRecognition = !!localRecognitionUrl;
 
-  // MCP server status (Windows only — see documentation/mcp_design.md).
+  // MCP server status (desktop only: Windows, Linux, macOS — see documentation/mcp_design.md).
   // Dynamic import so the bridge module stays out of the Android bundle: this
   // whole file also runs on Android (only excluded from the NC build), and a
   // static import here would defeat the tree-shaking main.js relies on.
@@ -621,7 +658,7 @@ export async function renderSettings(container) {
   // needs the conflicting process closed and NoteBerg restarted. Offering
   // Retry here would be a button that cannot work.
   let mcpNotListening = false;
-  if (isWindows) {
+  if (isMcpSupported) {
     const { isMcpEnabled, getMcpStatus, listMcpTokens } = await import("../modules/mcpBridge.js");
     mcpEnabled = await isMcpEnabled();
     mcpTokens = await listMcpTokens();
@@ -634,9 +671,13 @@ export async function renderSettings(container) {
       // Bridge not initialized yet (e.g. rendered before app init completed).
     }
 
-    const { isAuditLogEnabled, getAuditEntryCount } = await import("../modules/mcpAuditLog.js");
-    mcpAuditLogEnabled = await isAuditLogEnabled();
-    mcpAuditLogCount = await getAuditEntryCount();
+    try {
+      const { isAuditLogEnabled, getAuditEntryCount } = await import("../modules/mcpAuditLog.js");
+      mcpAuditLogEnabled = await isAuditLogEnabled();
+      mcpAuditLogCount = await getAuditEntryCount();
+    } catch (_e) {
+      // IndexedDB unavailable (e.g. unit test environment).
+    }
   }
 
   // Auto-detect first, and the default: a wrong language assertion makes models
@@ -926,11 +967,15 @@ export async function renderSettings(container) {
         -->
       </div>
 
-      <div class="settings-section" data-section="nextcloud">
-        <h3>${t("settings.sections.nextcloud")}</h3>
+      <div class="settings-section" data-section="syncProvider">
+        <h3>${t("settings.sections.syncProvider")}</h3>
+        ${providerPickerHtml}
+
+        <div class="sync-provider-settings" data-provider="nextcloud" ${nextcloudInactive ? "hidden" : ""}>
+        <h4 class="settings-subheading">${t("settings.sections.nextcloud")}</h4>
 
         ${
-          !authenticated
+          !nextcloudAuthenticated
             ? `
         <div class="setting-item setting-item--full">
           <div class="setting-label">
@@ -995,6 +1040,9 @@ export async function renderSettings(container) {
         }
 
         ${sharingSettingRow}
+        </div>
+
+        ${cloudSectionHtml}
       </div>
       `
       }
@@ -1141,12 +1189,35 @@ export async function renderSettings(container) {
                      class="setting-control"
                      placeholder="${t("settings.recognition.endpointPlaceholder")}"
                      value="${escapeHtml(recognitionConfig.endpoint)}"
-                   />`
+                    />`
             }
-          </div>
+           </div>
 
-          <div class="setting-item">
-            <label for="ai-api-key" class="setting-label">
+           ${
+             // Native only: there the app checks endpoints client-side, so plain
+             // http to a non-loopback host needs an explicit opt-in. On
+             // Nextcloud the administrator's allowlist is the authority and the
+             // server enforces it — a per-user switch here would promise a
+             // permission the server does not grant, so it is not offered.
+             // Hidden for Replicate like the endpoint row above: that provider
+             // has a fixed https host and no endpoint field.
+             IS_NEXTCLOUD
+               ? ""
+               : `
+           <div class="setting-item ${isReplicate ? "setting-item--hidden" : ""}" id="ai-allow-http-row">
+             <div class="setting-label">
+               <span class="setting-name">${t("settings.aiProvider.allowHttpLabel")}</span>
+               <span class="setting-description">${t("settings.aiProvider.allowHttpDesc")}</span>
+             </div>
+             <label class="toggle-switch">
+               <input type="checkbox" id="ai-allow-http-toggle" ${allowInsecureHttp ? "checked" : ""} />
+               <span class="toggle-slider"></span>
+             </label>
+           </div>`
+           }
+
+           <div class="setting-item">
+             <label for="ai-api-key" class="setting-label">
               <span class="setting-name">${t("settings.recognition.apiKeyLabel")}</span>
               <span class="setting-description">${t("settings.recognition.apiKeyDesc")}</span>
             </label>
@@ -1436,8 +1507,9 @@ export async function renderSettings(container) {
       </div>
 
       ${
-        // MCP is a Windows-only local server. On Nextcloud the section could
-        // only ever say "unavailable", so it is not rendered at all.
+        // MCP is a desktop-only local server (Windows, Linux, macOS). On
+        // Nextcloud the section could only ever say "unavailable", so it is
+        // not rendered at all.
         IS_NEXTCLOUD
           ? ""
           : `
@@ -1445,7 +1517,7 @@ export async function renderSettings(container) {
         <h3>${t("settings.sections.mcp")}</h3>
 
         ${
-          isWindows
+          isMcpSupported
             ? `
         <div class="setting-item">
           <div class="setting-label">
@@ -1547,7 +1619,7 @@ export async function renderSettings(container) {
             : `
         <div class="setting-item setting-item--full">
           <div class="setting-label">
-            <span class="setting-description">${t("settings.mcp.windowsOnly")}</span>
+            <span class="setting-description">${t("settings.mcp.desktopOnly")}</span>
           </div>
         </div>
         `
@@ -1775,9 +1847,14 @@ export async function renderSettings(container) {
       }
     }
     if (!enabled) {
-      // Forget who the notebooks are shared with, so the "shared" marks go
-      const { resetOwnerShares } = await import("../modules/sharing/ownerShares.js");
+      // Forget who the notebooks are shared with, so the "shared" marks go, and the
+      // invitations, which the overview shows without asking whether sharing is on
+      const [{ resetOwnerShares }, { resetInvitations }] = await Promise.all([
+        import("../modules/sharing/ownerShares.js"),
+        import("../modules/sharing/invitations.js"),
+      ]);
       resetOwnerShares();
+      resetInvitations();
     }
     window.dispatchEvent(new CustomEvent("datachange"));
     if (enabled && !IS_NEXTCLOUD) {
@@ -1797,9 +1874,12 @@ export async function renderSettings(container) {
 
   encryptLocalToggle?.addEventListener("change", async () => {
     const enabled = encryptLocalToggle.checked;
+    const { setLocalEncryption } = await import("../modules/localEncryption.js");
 
     if (enabled) {
-      const { isMasterPasswordSet } = await import("../modules/masterPassword.js");
+      const { autoUnlockFromKeyring, isAppUnlocked, isMasterPasswordSet } = await import(
+        "../modules/masterPassword.js"
+      );
       const masterPasswordSet = await isMasterPasswordSet();
 
       if (!masterPasswordSet) {
@@ -1812,7 +1892,7 @@ export async function renderSettings(container) {
             isMigration: false,
             onSuccess: async () => {
               console.log("[Settings] Master password setup complete for local encryption");
-              await setSetting("encrypt_local_data", true);
+              await setLocalEncryption(true);
               await showAlertDialog(
                 t("settings.encryption.enabledLocalTitle"),
                 t("settings.encryption.enabledLocalMsg"),
@@ -1831,10 +1911,15 @@ export async function renderSettings(container) {
         return;
       } else {
         console.log("[Settings] Master password already configured, enabling encryption directly");
+        // Started with encryption off, the app has no key yet, and could save nothing
+        if (!isAppUnlocked() && !(await autoUnlockFromKeyring())) {
+          const { showAppUnlock } = await import("./masterPasswordModals.js");
+          await new Promise((resolve) => showAppUnlock({ onSuccess: resolve }));
+        }
       }
     }
 
-    await setSetting("encrypt_local_data", enabled);
+    await setLocalEncryption(enabled);
 
     // Show confirmation message
     const statusMsg = enabled
@@ -1863,6 +1948,7 @@ export async function renderSettings(container) {
   const configureProviderBtn = container.querySelector("#recognition-configure-provider");
   const recognitionEndpointInput = container.querySelector("#ai-endpoint");
   const recognitionEndpointRow = container.querySelector("#ai-endpoint-row");
+  const aiAllowHttpRow = container.querySelector("#ai-allow-http-row");
   const recognitionVersionRow = container.querySelector("#recognition-version-row");
   const recognitionVersionInput = container.querySelector("#recognition-replicate-version");
   const recognitionModelInput = container.querySelector("#recognition-model");
@@ -2019,8 +2105,10 @@ export async function renderSettings(container) {
     recognitionAiFields?.classList.toggle("setting-item--hidden", !isAiSelected());
     aiProviderFields?.classList.toggle("setting-item--hidden", !selectedProvider());
     // Replicate has a fixed API host and is addressed by model + version, so an
-    // endpoint URL would be meaningless there.
+    // endpoint URL would be meaningless there — and with it the plain-http
+    // opt-in, which exists only for the endpoint.
     recognitionEndpointRow?.classList.toggle("setting-item--hidden", isReplicateSelected());
+    aiAllowHttpRow?.classList.toggle("setting-item--hidden", isReplicateSelected());
     recognitionVersionRow?.classList.toggle("setting-item--hidden", !isReplicateSelected());
     // Choosing AI without a provider is allowed and saves; it simply cannot run
     // yet. Saying so is the whole point — the pre-split UI let a user select an
@@ -2123,6 +2211,46 @@ export async function renderSettings(container) {
   // which never fires "input". Both are harmless on the text box.
   recognitionEndpointInput?.addEventListener("input", syncAiFieldVisibility);
   recognitionEndpointInput?.addEventListener("change", syncAiFieldVisibility);
+
+  // The plain-http opt-in. Applied to the session as it is flipped, so a
+  // recognition run started right after takes the new policy without a reload,
+  // and stored so the next start picks it up (main.js reads it at boot).
+  // On Nextcloud the toggle is not rendered, so this never fires there.
+  const aiAllowHttpToggle = container.querySelector("#ai-allow-http-toggle");
+  aiAllowHttpToggle?.addEventListener("change", async () => {
+    const { setAllowInsecureHttp, ALLOW_INSECURE_HTTP_SETTING, validateEndpoint } = await import(
+      "../modules/recognition/endpointValidation.js"
+    );
+    const enabled = aiAllowHttpToggle.checked;
+    // Persist first, and only then apply to the session: a failed write must
+    // not leave this session allowing plain http while storage says it is off.
+    try {
+      await setSetting(ALLOW_INSECURE_HTTP_SETTING, enabled);
+    } catch (err) {
+      console.error("Failed to store the plain-http setting:", err);
+      aiAllowHttpToggle.checked = !enabled;
+      setProviderStatus(t("settings.aiProvider.allowHttpSaveFailed"), "var(--nb-status-error)");
+      return;
+    }
+    setAllowInsecureHttp(enabled);
+
+    // Turning it off does not touch an endpoint already stored under the old
+    // policy. Say so here, where the cause is visible, rather than letting the
+    // next recognition run fail with a refusal the user cannot connect to it.
+    if (!enabled) {
+      const config = await getRecognitionConfig();
+      if (
+        config.provider === PROVIDER_OPENAI &&
+        config.endpoint &&
+        validateEndpoint(config.endpoint).reason === "insecure-remote"
+      ) {
+        setProviderStatus(
+          t("settings.aiProvider.allowHttpOffStoredEndpoint"),
+          "var(--nb-status-warning)",
+        );
+      }
+    }
+  });
 
   /**
    * Warn when a custom prompt has dropped something the parser depends on.
@@ -2759,7 +2887,7 @@ export async function renderSettings(container) {
   // flow uses, against the stored URL rather than a typed one — a sync that
   // stops working is usually the server being unreachable, and being able to
   // confirm that without disconnecting first is the whole point.
-  if (authenticated) {
+  if (nextcloudAuthenticated) {
     const testConnectedBtn = container.querySelector("#test-connection-connected-btn");
     const syncStatusSpan = container.querySelector("#sync-status");
 
@@ -2801,7 +2929,7 @@ export async function renderSettings(container) {
   }
 
   // Nextcloud sync event listeners
-  if (!authenticated) {
+  if (!nextcloudAuthenticated) {
     const testBtn = container.querySelector("#test-connection-btn");
     const connectBtn = container.querySelector("#connect-nextcloud-btn");
     const urlInput = container.querySelector("#nextcloud-url");
@@ -2915,51 +3043,42 @@ export async function renderSettings(container) {
     const syncStatus = container.querySelector("#sync-status");
 
     syncBtn?.addEventListener("click", async () => {
-      syncBtn.disabled = true;
-      syncBtn.textContent = t("footer.syncing");
-      syncStatus.textContent = t("settings.nextcloud.syncing");
-      syncStatus.style.color = "var(--color-text)";
-
-      try {
+      await runManualSync({
+        button: syncBtn,
+        statusEl: syncStatus,
         // Use centralized sync logic. Loaded on demand: sync.js statically
         // imports nextcloudSync.js, so a static import would defeat the
         // lazy-loading above (see loadNextcloudSync).
-        const { performSync } = await import("../modules/sync.js");
-        const result = await performSync({ silent: false });
-
-        if (!result) {
-          syncStatus.textContent = t("settings.nextcloud.syncSkipped");
-          syncStatus.style.color = "var(--nb-status-warning)";
-          return;
-        }
-
-        const downloadedNotebooks = result.downloaded.notebooks.length;
-        const downloadedNotes = result.downloaded.notes.length;
-        const conflictCount =
-          (result.conflicts?.notebooks?.length || 0) + (result.conflicts?.notes?.length || 0);
-
-        let statusMsg = t("settings.nextcloud.syncComplete", {
-          uploadedNotebooks: result.uploaded.notebooks.uploaded,
-          uploadedNotes: result.uploaded.notes.uploaded,
-          downloadedNotebooks,
-          downloadedNotes,
-        });
-
-        if (conflictCount > 0) {
-          statusMsg += t("settings.nextcloud.syncConflictsDetected", { count: conflictCount });
-          syncStatus.style.color = "var(--nb-status-warning)";
-        } else {
-          syncStatus.style.color = "var(--nb-status-success)";
-        }
-
-        syncStatus.textContent = statusMsg;
-      } catch (error) {
-        syncStatus.textContent = t("settings.nextcloud.syncFailed", { message: error.message });
-        syncStatus.style.color = "var(--nb-status-error)";
-      } finally {
-        syncBtn.disabled = false;
-        syncBtn.textContent = t("settings.nextcloud.syncNow");
-      }
+        performSync: async () =>
+          (await import("../modules/sync.js")).performSync({ silent: false }),
+        t,
+        busyButtonText: t("footer.syncing"),
+        idleButtonText: t("settings.nextcloud.syncNow"),
+        labels: {
+          syncing: t("settings.nextcloud.syncing"),
+          skipped: t("settings.nextcloud.syncSkipped"),
+          failed: (error) => t("settings.nextcloud.syncFailed", { message: error.message }),
+        },
+        formatComplete: (result) => {
+          const downloadedNotebooks = result.downloaded.notebooks.length;
+          const downloadedNotes = result.downloaded.notes.length;
+          const conflictCount =
+            (result.conflicts?.notebooks?.length || 0) + (result.conflicts?.notes?.length || 0);
+          let text = t("settings.nextcloud.syncComplete", {
+            uploadedNotebooks: result.uploaded.notebooks.uploaded,
+            uploadedNotes: result.uploaded.notes.uploaded,
+            downloadedNotebooks,
+            downloadedNotes,
+          });
+          if (conflictCount > 0) {
+            text += t("settings.nextcloud.syncConflictsDetected", { count: conflictCount });
+          }
+          return {
+            text,
+            color: conflictCount > 0 ? "var(--nb-status-warning)" : "var(--nb-status-success)",
+          };
+        },
+      });
     });
 
     disconnectBtn?.addEventListener("click", async () => {
@@ -2973,8 +3092,15 @@ export async function renderSettings(container) {
         const { clearCredentials } = await loadNextcloudSync();
         await clearCredentials();
 
-        // Notify footer about auth change
-        window.dispatchEvent(new CustomEvent("nextcloud-auth-changed"));
+        // Forget the account's shares, invitations and (when it was the one syncing)
+        // its last sync, then tell the footer, the overview and an open note
+        const [{ forgetAccountSession, announceAccountChange }, { getActiveProviderId }] =
+          await Promise.all([
+            import("../modules/sync_providers/syncProviderSetting.js"),
+            import("../modules/sync_providers/registry.js"),
+          ]);
+        await forgetAccountSession({ lastSyncResult: getActiveProviderId() === "nextcloud" });
+        announceAccountChange();
 
         renderSettings(container);
       }
@@ -2994,12 +3120,13 @@ export async function renderSettings(container) {
     if (!confirmed) return;
 
     try {
-      // Clear master password from storage
+      // Decrypts what is stored while the key is still there, which may take a while
+      resetMasterPasswordBtn.disabled = true;
       const { deleteSecureCredential } = await import("../modules/secureStorage.js");
-      const { clearMasterPassword } = await import("../modules/masterPassword.js");
+      const { resetMasterPassword } = await import("../modules/localEncryption.js");
 
+      await resetMasterPassword();
       await deleteSecureCredential("master_password");
-      await clearMasterPassword();
 
       await showAlertDialog(
         t("settings.dangerZone.resetPasswordSuccessTitle"),
@@ -3011,6 +3138,8 @@ export async function renderSettings(container) {
     } catch (error) {
       console.error("[Settings] Failed to reset master password:", error);
       await showAlertDialog("Error", `Failed to reset master password: ${error.message}`);
+    } finally {
+      resetMasterPasswordBtn.disabled = false;
     }
   });
 
@@ -3027,6 +3156,9 @@ export async function renderSettings(container) {
     resetAllHelp();
     await renderSettings(container);
   });
+
+  // Sync service: the picker and the cloud account (native builds only)
+  syncUi?.initSyncProviderSection(container, { rerender: () => renderSettings(container) });
 
   // Backup & restore listeners (native builds only)
   backupSection?.initBackupSection(container, {
@@ -3057,6 +3189,8 @@ export async function renderSettings(container) {
 
     try {
       await purgeLocalData();
+      const { clearPdfText } = await import("../modules/search/pdfText.js");
+      await clearPdfText();
 
       // MCP call history lives in its own dedicated database (NoteBergMcpLog,
       // see mcpAuditLog.js), separate from storage.js's — purgeLocalData()
@@ -3065,7 +3199,7 @@ export async function renderSettings(container) {
       // content (note ids, search query text) from before this purge, so a
       // "wipe all local data" action needs to clear it too, not leave it
       // behind as the one thing purge doesn't actually purge.
-      if (isWindows) {
+      if (isMcpSupported) {
         const { clearAuditLog } = await import("../modules/mcpAuditLog.js");
         await clearAuditLog();
       }
@@ -3116,11 +3250,13 @@ export async function renderSettings(container) {
     showLicensesDialog();
   });
 
-  // Rate this app (Android only; the button is not rendered elsewhere). The only
-  // rating entry point: the app never asks for a rating on its own.
+  // Rate this app (Google Play installs only; the button is not rendered elsewhere).
+  // The occasional rating request lives in appRating.js.
   container.querySelector("#rate-app-btn")?.addEventListener("click", async () => {
     try {
       await openStoreListing();
+      // They went to rate it on their own: the rating request must not ask again
+      applyAnswer("rate");
     } catch (error) {
       console.error("Failed to open store listing:", error);
     }

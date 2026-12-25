@@ -126,6 +126,54 @@ export function getPressureWidth(pressure, baseWidth) {
   return Math.max(0.5, baseWidth * scale);
 }
 
+// Width change, relative to the pen's nominal width, that starts a new run.
+const RUN_WIDTH_THRESHOLD = 0.08;
+
+/**
+ * Split a stroke into runs of curves that share one width.
+ *
+ * A stroke of n points has n-1 curves: curve i bends around point i, between
+ * the midpoints to its neighbours, and the last one ends at the last point.
+ * Each run covers the curves `from`..`to`, inclusive.
+ *
+ * Shared by the canvas and the PDF export, so both show the same ink.
+ *
+ * A path has one width, so every run is a draw call, and a full-quality buffer
+ * repaint runs on every scroll pause over three viewports of strokes. Grouping
+ * similar widths keeps that at O(pressure changes) rather than O(points)
+ * (~3.3x fewer calls on a dense page), at the price of small width steps.
+ * Widths are compared with the start of the run, not with the previous point:
+ * a slow drift would otherwise never trip the threshold and end in one jump.
+ *
+ * @param {Object} stroke - Stroke with at least two points
+ * @param {number} baseWidth - The pen's nominal width
+ * @returns {Array<{width: number, from: number, to: number}>}
+ */
+export function getStrokeWidthRuns(stroke, baseWidth) {
+  const p = stroke.pressure;
+  const last = stroke.x.length - 1;
+
+  // Markers are translucent: overlapping runs would show as darker spots.
+  if (stroke.type === "marker" || p?.length !== stroke.x.length) {
+    return [{ width: baseWidth, from: 1, to: last }];
+  }
+  if (last === 1) {
+    return [{ width: getPressureWidth((p[0] + p[1]) / 2, baseWidth), from: 1, to: 1 }];
+  }
+
+  let run = { width: getPressureWidth(p[1], baseWidth), from: 1, to: last };
+  const runs = [run];
+  for (let i = 2; i < last; i++) {
+    const width = getPressureWidth(p[i], baseWidth);
+    if (Math.abs(width - run.width) > RUN_WIDTH_THRESHOLD * baseWidth) {
+      run.to = i - 1;
+      run = { width, from: i, to: last };
+      runs.push(run);
+    }
+  }
+  return runs;
+}
+
 /**
  * Draw a single stroke on a canvas context
  * @param {CanvasRenderingContext2D} ctx - Canvas context
@@ -160,7 +208,7 @@ export function drawStroke(
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.beginPath();
-    drawSimplePath(ctx, stroke);
+    traceCurves(ctx, stroke, 1, stroke.x.length - 1);
     ctx.stroke();
     ctx.restore();
   }
@@ -174,17 +222,13 @@ export function drawStroke(
     ctx.globalAlpha = MARKER_ALPHA;
   }
 
-  // Check for pressure data (skip in fast mode for scroll performance)
-  // Also skip pressure for markers to avoid alpha stacking artifacts (overlapping segments)
-  const usePressure =
-    !fastMode && !isMarker && stroke.pressure && stroke.pressure.length === stroke.x.length;
-
-  if (usePressure) {
-    drawPressurePath(ctx, stroke, baseWidth);
-  } else {
-    ctx.lineWidth = baseWidth;
+  const runs = fastMode
+    ? [{ width: baseWidth, from: 1, to: stroke.x.length - 1 }]
+    : getStrokeWidthRuns(stroke, baseWidth);
+  for (const { width, from, to } of runs) {
+    ctx.lineWidth = width;
     ctx.beginPath();
-    drawSimplePath(ctx, stroke);
+    traceCurves(ctx, stroke, from, to);
     ctx.stroke();
   }
 
@@ -194,112 +238,20 @@ export function drawStroke(
   }
 }
 
-function drawSimplePath(ctx, stroke) {
-  const pointCount = stroke.x.length;
-  ctx.moveTo(stroke.x[0], stroke.y[0]);
+/** Add a stroke's curves `from`..`to` (see getStrokeWidthRuns) to the current path. */
+function traceCurves(ctx, { x, y }, from, to) {
+  const last = x.length - 1;
 
-  if (pointCount === 2) {
-    ctx.lineTo(stroke.x[1], stroke.y[1]);
-    return;
-  }
+  if (from === 1) ctx.moveTo(x[0], y[0]);
+  else ctx.moveTo((x[from - 1] + x[from]) / 2, (y[from - 1] + y[from]) / 2);
 
-  for (let i = 1; i < pointCount - 1; i++) {
-    const xc = (stroke.x[i] + stroke.x[i + 1]) / 2;
-    const yc = (stroke.y[i] + stroke.y[i + 1]) / 2;
-    ctx.quadraticCurveTo(stroke.x[i], stroke.y[i], xc, yc);
-  }
-
-  const lastIdx = pointCount - 1;
-  const secondLastIdx = pointCount - 2;
-  ctx.quadraticCurveTo(
-    stroke.x[secondLastIdx],
-    stroke.y[secondLastIdx],
-    stroke.x[lastIdx],
-    stroke.y[lastIdx],
-  );
-}
-
-/**
- * Draw a pressure-sensitive path with batched segments.
- *
- * Groups consecutive segments of similar pressure into single paths, keeping
- * draw calls at O(pressure changes) rather than O(points). This matters: a
- * full-quality buffer repaint runs on every scroll pause and covers three
- * viewports of strokes, so per-sample widths measured ~3.3x the draw calls on a
- * dense page.
- *
- * Batching and perfectly smooth width are in tension: canvas lineWidth is
- * uniform per path, so any batch boundary is a discrete step. Comparing each
- * sample against the batch-start width (rather than its predecessor) is
- * deliberate - it catches gradual pressure drift, which comparing against the
- * previous sample does not, since small per-sample deltas never trip the
- * threshold and are then released as one larger jump.
- *
- * A visible step therefore remains possible on short, fast strokes. That is an
- * accepted trade for keeping scroll-pause repaints cheap; see getPressureWidth
- * for the range/curve tuning, which is where stroke expressiveness comes from.
- */
-function drawPressurePath(ctx, stroke, baseWidth) {
-  const x = stroke.x;
-  const y = stroke.y;
-  const p = stroke.pressure;
-  const pointCount = x.length;
-
-  if (pointCount === 2) {
-    ctx.beginPath();
-    ctx.lineWidth = getPressureWidth((p[0] + p[1]) / 2, baseWidth);
-    ctx.moveTo(x[0], y[0]);
-    ctx.lineTo(x[1], y[1]);
-    ctx.stroke();
-    return;
-  }
-
-  // Threshold for "similar enough" pressure (relative to baseWidth).
-  // This batches segments together, reducing beginPath/stroke calls.
-  const PRESSURE_THRESHOLD = 0.08;
-
-  let currentWidth = getPressureWidth(p[0], baseWidth);
-
-  ctx.beginPath();
-  ctx.lineWidth = currentWidth;
-  ctx.moveTo(x[0], y[0]);
-
-  for (let i = 1; i < pointCount; i++) {
-    const targetWidth = getPressureWidth(p[i], baseWidth);
-    const widthDiff = Math.abs(targetWidth - currentWidth) / baseWidth;
-
-    // Check if pressure changed significantly (start new batch)
-    const shouldStartNewBatch = widthDiff > PRESSURE_THRESHOLD && i < pointCount - 1;
-
-    if (shouldStartNewBatch) {
-      // Draw curve to midpoint before starting new batch
-      const xc = (x[i - 1] + x[i]) / 2;
-      const yc = (y[i - 1] + y[i]) / 2;
-      ctx.quadraticCurveTo(x[i - 1], y[i - 1], xc, yc);
-
-      // Finish current batch
-      ctx.stroke();
-
-      // Start new batch
-      ctx.beginPath();
-      ctx.lineWidth = targetWidth;
-      currentWidth = targetWidth;
-
-      // Continue from midpoint
-      ctx.moveTo(xc, yc);
-    } else if (i === pointCount - 1) {
-      // Last point - draw final segment
-      ctx.quadraticCurveTo(x[i - 1], y[i - 1], x[i], y[i]);
+  for (let i = from; i <= to; i++) {
+    if (i < last) {
+      ctx.quadraticCurveTo(x[i], y[i], (x[i] + x[i + 1]) / 2, (y[i] + y[i + 1]) / 2);
     } else {
-      // Continue building path - draw curve to midpoint
-      const xc = (x[i] + x[i + 1]) / 2;
-      const yc = (y[i] + y[i + 1]) / 2;
-      ctx.quadraticCurveTo(x[i], y[i], xc, yc);
+      ctx.quadraticCurveTo(x[i - 1], y[i - 1], x[i], y[i]);
     }
   }
-
-  // Finish final batch
-  ctx.stroke();
 }
 
 /**

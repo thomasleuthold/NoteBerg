@@ -7,9 +7,9 @@
  */
 
 import { inflateSync } from "node:zlib";
-import { degrees, PDFDocument, PDFName } from "pdf-lib";
+import { degrees, PDFArray, PDFDict, PDFDocument, PDFName, PDFString } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getMarkerPalette, getThemePalette } from "../utils/noteRenderer.js";
+import { getMarkerPalette, getPressureWidth, getThemePalette } from "../utils/noteRenderer.js";
 import { downloadPdfBytes, exportNoteToPdf } from "./pdfExport.js";
 import { hexToRgb, resolveStrokeStyle, strokeOverlapsPage } from "./pdfInkAnnotations.js";
 
@@ -73,6 +73,18 @@ function makeStroke(xs, ys, overrides = {}) {
   };
 }
 
+/** Decompress a page's content stream to inspect its operators. */
+function contentStreamText(page) {
+  let raw = page.node.Contents();
+  if (raw.constructor.name === "PDFArray") raw = raw.lookup(0);
+  const buf = Buffer.from(raw.getContents());
+  try {
+    return inflateSync(buf).toString("latin1");
+  } catch {
+    return buf.toString("latin1");
+  }
+}
+
 // ── exportNoteToPdf ───────────────────────────────────────────────────────────
 
 describe("exportNoteToPdf", () => {
@@ -102,6 +114,27 @@ describe("exportNoteToPdf", () => {
     const bytes = await exportNoteToPdf(makeNote(), []);
     const doc = await PDFDocument.load(bytes);
     expect(doc.getPageCount()).toBe(1);
+  });
+
+  it("exports a note without a PDF in its page format (pdf_pages_design.md §8)", async () => {
+    const size = async (pageFormat) => {
+      const doc = await PDFDocument.load(await exportNoteToPdf(makeNote({ pageFormat }), []));
+      const { width, height } = doc.getPage(0).getSize();
+      return [Math.round(width), Math.round(height)];
+    };
+    expect(await size(undefined)).toEqual([595, 842]);
+    expect(await size({ size: "letter", orientation: "portrait" })).toEqual([612, 792]);
+    expect(await size({ size: "a4", orientation: "landscape" })).toEqual([842, 595]);
+  });
+
+  it("slices ink into pages of the note's format: Letter landscape breaks earlier than A4", async () => {
+    // Ink at 1000 px: inside an A4 portrait page (1697 px), past a Letter landscape one (927 px)
+    const note = (pageFormat) =>
+      makeNote({ pageFormat, strokes: [makeStroke([10, 20], [990, 1000])] });
+    const count = async (pageFormat) =>
+      (await PDFDocument.load(await exportNoteToPdf(note(pageFormat), []))).getPageCount();
+    expect(await count(undefined)).toBe(1);
+    expect(await count({ size: "letter", orientation: "landscape" })).toBe(2);
   });
 
   it("calls onProgress for each page", async () => {
@@ -254,7 +287,7 @@ describe("exportNoteToPdf", () => {
     const pdfPageItem = {
       type: "pdf-page",
       fileId: "pdf-source",
-      pageIndex: 0,
+      pageIndex: 1,
       x: 0,
       y: 0,
       width: 1200,
@@ -279,7 +312,7 @@ describe("exportNoteToPdf", () => {
     const pdfPageItem = {
       type: "pdf-page",
       fileId: "pdf-source",
-      pageIndex: 0,
+      pageIndex: 1,
       x: 0,
       y: 0,
       width: 1200,
@@ -294,6 +327,277 @@ describe("exportNoteToPdf", () => {
     const bytes = await exportNoteToPdf(note, [pdfPageItem]);
     const doc = await PDFDocument.load(bytes);
     expect(doc.getPageCount()).toBeGreaterThan(1);
+  });
+
+  describe("pages from several source files (pdf_pages_design.md §7)", () => {
+    /** A source PDF with one page per size, served by getFile() under `id`. */
+    async function sourcePdf(sizes) {
+      const doc = await PDFDocument.create();
+      for (const size of sizes) doc.addPage(size);
+      return doc.save();
+    }
+
+    async function serve(files) {
+      const { getFile } = await import("./storage.js");
+      getFile.mockReset();
+      getFile.mockImplementation((id) =>
+        Promise.resolve(
+          files[id] ? { arrayBuffer: () => Promise.resolve(files[id].buffer) } : null,
+        ),
+      );
+      return getFile;
+    }
+
+    // As pdfManager.importPdf makes them: pageIndex 1-based, content width
+    // 1200, heights following the page's aspect ratio
+    const pageItem = (fileId, pageIndex, y, [w, h]) => ({
+      type: "pdf-page",
+      fileId,
+      pageIndex,
+      x: 0,
+      y,
+      width: 1200,
+      height: (1200 * h) / w,
+    });
+
+    const sizesOf = (doc) =>
+      doc.getPages().map((p) => {
+        const { width, height } = p.getSize();
+        return [Math.round(width), Math.round(height)];
+      });
+
+    it("keeps a single untouched file as it was: every page, in order, at its size", async () => {
+      const sizes = [
+        [595, 842],
+        [842, 595],
+        [612, 792],
+      ];
+      await serve({ a: await sourcePdf(sizes) });
+      let y = 0;
+      const items = sizes.map((size, i) => {
+        const item = pageItem("a", i + 1, y, size);
+        y += item.height;
+        return item;
+      });
+      const bytes = await exportNoteToPdf(makeNote({ pdfSource: "a" }), items);
+      expect(sizesOf(await PDFDocument.load(bytes))).toEqual(sizes);
+    });
+
+    it("takes each page from its own file, in document order", async () => {
+      const A = [
+        [595, 842],
+        [842, 595],
+      ];
+      const B = [[612, 792]];
+      await serve({ a: await sourcePdf(A), b: await sourcePdf(B) });
+      // A page 1, then B page 1, then A page 2
+      const first = pageItem("a", 1, 0, A[0]);
+      const second = pageItem("b", 1, first.height, B[0]);
+      const third = pageItem("a", 2, first.height + second.height, A[1]);
+      const bytes = await exportNoteToPdf(makeNote({ pdfSource: "a" }), [third, first, second]);
+      expect(sizesOf(await PDFDocument.load(bytes))).toEqual([A[0], B[0], A[1]]);
+    });
+
+    it("orders pages by their place in the note, not by their source page number", async () => {
+      const A = [
+        [595, 842],
+        [842, 595],
+      ];
+      await serve({ a: await sourcePdf(A) });
+      const top = pageItem("a", 2, 0, A[1]);
+      const below = pageItem("a", 1, top.height, A[0]);
+      const bytes = await exportNoteToPdf(makeNote({ pdfSource: "a" }), [below, top]);
+      expect(sizesOf(await PDFDocument.load(bytes))).toEqual([A[1], A[0]]);
+    });
+
+    it("copies only the pages the note shows", async () => {
+      const A = [
+        [595, 842],
+        [842, 595],
+        [612, 792],
+      ];
+      await serve({ a: await sourcePdf(A) });
+      const first = pageItem("a", 1, 0, A[0]);
+      const last = pageItem("a", 3, first.height, A[2]);
+      const bytes = await exportNoteToPdf(makeNote({ pdfSource: "a" }), [first, last]);
+      expect(sizesOf(await PDFDocument.load(bytes))).toEqual([A[0], A[2]]);
+    });
+
+    it("loads each source file once", async () => {
+      const A = [
+        [595, 842],
+        [842, 595],
+      ];
+      const B = [[612, 792]];
+      const getFile = await serve({ a: await sourcePdf(A), b: await sourcePdf(B) });
+      const p1 = pageItem("a", 1, 0, A[0]);
+      const p2 = pageItem("b", 1, p1.height, B[0]);
+      const p3 = pageItem("a", 2, p1.height + p2.height, A[1]);
+      await exportNoteToPdf(makeNote({ pdfSource: "a" }), [p1, p2, p3]);
+      expect(getFile.mock.calls.map(([id]) => id).sort()).toEqual(["a", "b"]);
+    });
+
+    it("draws ink on the page that holds it, whichever file that page came from", async () => {
+      const A = [[595, 842]];
+      const B = [[612, 792]];
+      await serve({ a: await sourcePdf(A), b: await sourcePdf(B) });
+      const p1 = pageItem("a", 1, 0, A[0]);
+      const p2 = pageItem("b", 1, p1.height, B[0]);
+      const note = makeNote({
+        pdfSource: "a",
+        strokes: [makeStroke([100, 200], [p1.height + 50, p1.height + 60])],
+      });
+      const doc = await PDFDocument.load(await exportNoteToPdf(note, [p1, p2]));
+      const annots = (page) => page.node.Annots()?.size() ?? 0;
+      expect(doc.getPages().map(annots)).toEqual([0, 1]);
+    });
+
+    describe("links and form fields on copied pages (DESIGN §7)", () => {
+      /** Page 1 links to page 2, to page 3 (by a GoTo action) and to the web, and holds a form field. */
+      async function linkedPdf() {
+        const doc = await PDFDocument.create();
+        const [p1, p2, p3] = [0, 1, 2].map(() => doc.addPage([595, 842]));
+        const link = (extra) =>
+          doc.context.register(
+            doc.context.obj({ Type: "Annot", Subtype: "Link", Rect: [0, 0, 10, 10], ...extra }),
+          );
+        p1.node.set(
+          PDFName.of("Annots"),
+          doc.context.obj([
+            link({ Dest: [p2.ref, "XYZ", 0, 800, null] }),
+            link({ A: { S: "GoTo", D: [p3.ref, "Fit"] } }),
+            link({ A: { S: "URI", URI: PDFString.of("https://example.com") } }),
+          ]),
+        );
+        doc.getForm().createTextField("name").addToPage(p1, { x: 50, y: 50 });
+        return doc.save();
+      }
+
+      const annotsOf = (page) => {
+        const annots = page.node.lookupMaybe(PDFName.of("Annots"), PDFArray);
+        if (!annots) return [];
+        return Array.from({ length: annots.size() }, (_, i) => annots.lookup(i, PDFDict));
+      };
+      const kind = (annot) => {
+        const action = annot.lookupMaybe(PDFName.of("A"), PDFDict);
+        if (annot.get(PDFName.of("Subtype")) === PDFName.of("Widget")) return "widget";
+        if (action?.get(PDFName.of("S")) === PDFName.of("URI")) return "uri";
+        if (annot.get(PDFName.of("Dest")) || action) return "page link";
+        return "other";
+      };
+
+      it("points a link at the output page, drops links to pages left out and form fields, keeps web links", async () => {
+        await serve({ a: await linkedPdf() });
+        // The note shows pages 1 and 2 of the file, not 3
+        const p1 = pageItem("a", 1, 0, [595, 842]);
+        const p2 = pageItem("a", 2, p1.height, [595, 842]);
+        const out = await PDFDocument.load(
+          await exportNoteToPdf(makeNote({ pdfSource: "a" }), [p1, p2]),
+        );
+
+        const annots = annotsOf(out.getPage(0));
+        expect(annots.map(kind).sort()).toEqual(["page link", "uri"]);
+        const dest = annots
+          .find((a) => kind(a) === "page link")
+          .lookup(PDFName.of("Dest"), PDFArray);
+        expect(dest.get(0)).toBe(out.getPage(1).ref);
+        expect(dest.get(1)).toBe(PDFName.of("XYZ"));
+      });
+
+      it("resolves a destination value given by reference: no reference into the source", async () => {
+        const doc = await PDFDocument.create();
+        const [p1, p2] = [0, 1].map(() => doc.addPage([595, 842]));
+        const top = doc.context.register(doc.context.obj(800));
+        p1.node.set(
+          PDFName.of("Annots"),
+          doc.context.obj([
+            doc.context.register(
+              doc.context.obj({
+                Type: "Annot",
+                Subtype: "Link",
+                Rect: [0, 0, 10, 10],
+                Dest: [p2.ref, "XYZ", 0, top, null],
+              }),
+            ),
+          ]),
+        );
+        await serve({ a: await doc.save() });
+        const q1 = pageItem("a", 1, 0, [595, 842]);
+        const q2 = pageItem("a", 2, q1.height, [595, 842]);
+        const out = await PDFDocument.load(
+          await exportNoteToPdf(makeNote({ pdfSource: "a" }), [q1, q2]),
+        );
+        const dest = annotsOf(out.getPage(0))[0].lookup(PDFName.of("Dest"), PDFArray);
+        expect(dest.get(0)).toBe(out.getPage(1).ref);
+        expect(dest.get(3).asNumber()).toBe(800);
+      });
+
+      it("copies no page the note does not show, not even as an unreachable object", async () => {
+        await serve({ a: await linkedPdf() });
+        const p1 = pageItem("a", 1, 0, [595, 842]);
+        const out = await PDFDocument.load(
+          await exportNoteToPdf(makeNote({ pdfSource: "a" }), [p1]),
+        );
+        const pageObjects = out.context
+          .enumerateIndirectObjects()
+          .filter(
+            ([, obj]) =>
+              obj instanceof PDFDict && obj.get(PDFName.of("Type")) === PDFName.of("Page"),
+          );
+        expect(pageObjects).toHaveLength(1);
+        expect(annotsOf(out.getPage(0)).map(kind)).toEqual(["uri"]);
+      });
+    });
+
+    it("makes a blank page at its own size, between copied pages (DESIGN §6)", async () => {
+      const A = [[595, 842]];
+      await serve({ a: await sourcePdf(A) });
+      const p1 = pageItem("a", 1, 0, A[0]);
+      const blank = {
+        id: "b",
+        type: "pdf-page",
+        blank: true,
+        fileId: null,
+        pageIndex: null,
+        pageSize: [792, 612],
+        x: 0,
+        y: p1.height,
+        width: 1200,
+        height: (1200 * 612) / 792,
+      };
+      const out = await PDFDocument.load(
+        await exportNoteToPdf(makeNote({ pdfSource: "a" }), [p1, blank]),
+      );
+      expect(sizesOf(out)).toEqual([A[0], [792, 612]]);
+    });
+
+    it("exports a note left with blank pages only (DESIGN §5.3)", async () => {
+      const blank = {
+        id: "b",
+        type: "pdf-page",
+        blank: true,
+        fileId: null,
+        pageIndex: null,
+        pageSize: [500, 700],
+        x: 0,
+        y: 0,
+        width: 1200,
+        height: 1680,
+      };
+      const out = await PDFDocument.load(
+        await exportNoteToPdf(makeNote({ pdfSource: null }), [blank]),
+      );
+      expect(sizesOf(out)).toEqual([[500, 700]]);
+    });
+
+    it("fails when a page's source file is missing", async () => {
+      await serve({ a: await sourcePdf([[595, 842]]) });
+      const p1 = pageItem("a", 1, 0, [595, 842]);
+      const p2 = pageItem("gone", 1, p1.height, [595, 842]);
+      await expect(exportNoteToPdf(makeNote({ pdfSource: "a" }), [p1, p2])).rejects.toThrow(
+        /not found/,
+      );
+    });
   });
 });
 
@@ -327,7 +631,7 @@ describe("stroke output mode", () => {
   const pdfPageItem = {
     type: "pdf-page",
     fileId: "pdf-source",
-    pageIndex: 0,
+    pageIndex: 1,
     x: 0,
     y: 0,
     width: 1200,
@@ -693,6 +997,66 @@ describe("stroke output mode", () => {
     expect(bs).toBeCloseTo(expected.lineWidth, 2);
   });
 
+  describe("pen pressure", () => {
+    const xs = [100, 200, 300, 400, 500, 600];
+    const ys = [100, 120, 100, 120, 100, 120];
+    const pressure = [0.2, 0.2, 0.2, 0.9, 0.9, 0.9];
+    const scale = Math.min(595 / 1200, 841 / 1697);
+    const pressureWidths = [0.2, 0.9].map((p) => getPressureWidth(p, 4) * scale);
+
+    /** Line widths set by a content stream, in order. */
+    const lineWidths = (ops) => [...ops.matchAll(/^([\d.]+) w$/gm)].map((m) => Number(m[1]));
+
+    function expectWidths(ops, expected) {
+      const widths = lineWidths(ops);
+      expect(widths).toHaveLength(expected.length);
+      for (const [i, w] of expected.entries()) expect(widths[i]).toBeCloseTo(w, 2);
+    }
+
+    async function exportOnPdfPage(stroke) {
+      await mockSourcePdf();
+      const note = makeNote({ pdfSource: "pdf-source", strokes: [stroke] });
+      const doc = await PDFDocument.load(await exportNoteToPdf(note, [pdfPageItem]));
+      const annots = getAnnots(doc, 0);
+      const form = annots[0].lookup(PDFName.of("AP")).lookup(PDFName.of("N"));
+      return { annots, ops: Buffer.from(form.getContents()).toString("latin1") };
+    }
+
+    async function exportPlain(stroke) {
+      const doc = await PDFDocument.load(
+        await exportNoteToPdf(makeNote({ strokes: [stroke] }), []),
+      );
+      return contentStreamText(doc.getPage(0));
+    }
+
+    it("varies the width of a pen stroke on a plain note", async () => {
+      expectWidths(await exportPlain(makeStroke(xs, ys, { width: 4, pressure })), pressureWidths);
+    });
+
+    it("varies the width inside a single annotation on an imported page", async () => {
+      const { annots, ops } = await exportOnPdfPage(makeStroke(xs, ys, { width: 4, pressure }));
+      expect(annots).toHaveLength(1);
+      expectWidths(ops, pressureWidths);
+    });
+
+    it("keeps markers at one width on both", async () => {
+      const marker = makeStroke(xs, ys, { type: "marker", width: 4, pressure });
+      expectWidths(await exportPlain(marker), [4 * scale]);
+      expectWidths((await exportOnPdfPage(marker)).ops, [4 * scale]);
+    });
+
+    it("does not clip the widest part of a stroke", async () => {
+      const stroke = makeStroke([100, 300, 500], [100, 100, 100], {
+        width: 40,
+        pressure: [1, 1, 1],
+      });
+      const { annots } = await exportOnPdfPage(stroke);
+      const rect = annots[0].lookup(PDFName.of("Rect"));
+      const height = rect.lookup(3).asNumber() - rect.lookup(1).asNumber();
+      expect(height).toBeGreaterThanOrEqual(getPressureWidth(1, 40) * scale);
+    });
+  });
+
   it("excludes deleted strokes from annotations", async () => {
     await mockSourcePdf();
     const note = makeNote({
@@ -829,25 +1193,13 @@ describe("page geometry", () => {
     getFile.mockResolvedValue({ arrayBuffer: () => Promise.resolve(srcBytes.buffer) });
   }
 
-  /** Decompress a page's content stream to inspect its operators. */
-  function contentStreamText(page) {
-    let raw = page.node.Contents();
-    if (raw.constructor.name === "PDFArray") raw = raw.lookup(0);
-    const buf = Buffer.from(raw.getContents());
-    try {
-      return inflateSync(buf).toString("latin1");
-    } catch {
-      return buf.toString("latin1");
-    }
-  }
-
   /** A pdf-page media item sized to the given displayed aspect ratio. */
   function itemForDisplayed(dispW, dispH) {
     const width = 1200;
     return {
       type: "pdf-page",
       fileId: "pdf-source",
-      pageIndex: 0,
+      pageIndex: 1,
       x: 0,
       y: 0,
       width,

@@ -5,10 +5,26 @@
 import { t } from "../../i18n/index.js";
 import { detectDocumentCorners } from "../../utils/documentDetector.js";
 import {
-  hasTransparency,
+  encodeCanvasToBlob,
+  MAX_IMAGE_DIMENSION,
   normalizeDocumentLighting,
   warpPerspective,
 } from "../../utils/imageUtils.js";
+
+/**
+ * Yield until after the browser has painted the newly mounted cropper DOM so
+ * synchronous corner detection does not block the dialog's first frame.
+ * @returns {Promise<void>}
+ */
+function afterPaint() {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => setTimeout(resolve, 0));
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
 
 export class ImageCropper {
   constructor() {
@@ -25,10 +41,11 @@ export class ImageCropper {
 
   /**
    * Show the cropper UI
-   * @param {HTMLImageElement} image - The source image to crop
+   * @param {HTMLImageElement|HTMLCanvasElement} image - The source image or canvas to crop
    * @param {Object} [options]
    * @param {"simple"|"perspective"} [options.initialMode="simple"] - Crop mode shown first
    * @param {boolean} [options.normalizeLighting=false] - Pre-check "normalize lighting"
+   * @param {boolean} [options.autoDetectCorners=true] - Run background document corner detection on open
    * @param {string} [options.cancelLabel] - Label for the cancel button (e.g. "Retake")
    * @param {Object} [options.fallbackCorners] - Corners {tl, tr, br, bl} in image pixels,
    *   used only when detection on `image` itself finds nothing (e.g. the quad the live
@@ -39,29 +56,71 @@ export class ImageCropper {
     this.originalImage = image;
     this.options = options;
     this._detectedCorners = null;
+    this._detectedCornersPromise = null;
     this._appliedDetectedCorners = false;
     this._hasUserMovedCorner = false;
-
-    // Start background corner detection immediately so perspective mode is
-    // ready as soon as it is shown. Detection on the image itself is preferred
-    // over fallbackCorners: it reflects the actual pixels, including any camera
-    // movement between the live viewfinder and the shutter press.
-    const fallbackCorners = options.fallbackCorners || null;
-    this._detectedCornersPromise = detectDocumentCorners(this.originalImage)
-      .catch((err) => {
-        console.warn("[ImageCropper] Corner detection failed:", err);
-        return null;
-      })
-      .then((corners) => {
-        this._detectedCorners = corners || fallbackCorners;
-        return this._detectedCorners;
-      });
 
     return new Promise((resolve, reject) => {
       this.resolvePromise = resolve;
       this.rejectPromise = reject;
       this._createDOM();
+
+      if (options.autoDetectCorners !== false) {
+        this._startCornerDetection({ defer: true });
+      }
     });
+  }
+
+  _getSourceDimensions() {
+    return {
+      width: this.originalImage?.naturalWidth || this.originalImage?.width || 0,
+      height: this.originalImage?.naturalHeight || this.originalImage?.height || 0,
+    };
+  }
+
+  _startCornerDetection({ defer = true } = {}) {
+    if (this._detectedCornersPromise) {
+      return this._detectedCornersPromise;
+    }
+
+    const perspectiveModeBtn = this.overlay?.querySelector(".crop-mode-perspective");
+    perspectiveModeBtn?.classList.add("is-detecting");
+
+    // Detection on the image itself is preferred over fallbackCorners: it
+    // reflects the actual pixels, including any camera movement between the
+    // live viewfinder and the shutter press.
+    const fallbackCorners = this.options?.fallbackCorners || null;
+    this._detectedCornersPromise = (defer ? afterPaint() : Promise.resolve())
+      .then(() => {
+        if (!this.overlay?.isConnected) return null;
+        return detectDocumentCorners(this.originalImage);
+      })
+      .catch((err) => {
+        console.warn("[ImageCropper] Corner detection failed:", err);
+        return null;
+      })
+      .then((corners) => {
+        if (!this.overlay?.isConnected) return null;
+        this._detectedCorners = corners || fallbackCorners;
+        return this._detectedCorners;
+      })
+      .finally(() => {
+        perspectiveModeBtn?.classList.remove("is-detecting");
+        if (
+          this.overlay &&
+          this.overlay.dataset.cropMode === "perspective" &&
+          !this._appliedDetectedCorners &&
+          !this._hasUserMovedCorner
+        ) {
+          const perspectiveArea = this.overlay.querySelector("#perspective-area");
+          if (perspectiveArea) {
+            this._applyDetectedCornersToUI(perspectiveArea);
+            this._drawPerspectiveLines(perspectiveArea);
+          }
+        }
+      });
+
+    return this._detectedCornersPromise;
   }
 
   _createDOM() {
@@ -91,35 +150,24 @@ export class ImageCropper {
     perspectiveModeBtn.className = `crop-mode-btn crop-mode-perspective${initialMode === "perspective" ? " active" : ""}`;
     perspectiveModeBtn.onclick = () => this._switchCropMode("perspective");
 
-    // Show spinner while background corner detection is running
-    if (this._detectedCornersPromise) {
-      perspectiveModeBtn.classList.add("is-detecting");
-      this._detectedCornersPromise.finally(() => {
-        if (perspectiveModeBtn) {
-          perspectiveModeBtn.classList.remove("is-detecting");
-        }
-        if (
-          this.overlay &&
-          this.overlay.dataset.cropMode === "perspective" &&
-          !this._appliedDetectedCorners &&
-          !this._hasUserMovedCorner
-        ) {
-          const perspectiveArea = this.overlay.querySelector("#perspective-area");
-          if (perspectiveArea) {
-            this._applyDetectedCornersToUI(perspectiveArea);
-            this._drawPerspectiveLines(perspectiveArea);
-          }
-        }
-      });
-    }
-
     modeToggle.appendChild(simpleModeBtn);
     modeToggle.appendChild(perspectiveModeBtn);
 
-    // Create image element for cropping
-    this.imageElement = document.createElement("img");
-    this.imageElement.className = "crop-image";
-    this.imageElement.src = this.originalImage.src;
+    // Display element for cropping: reuse a passed HTMLCanvasElement directly
+    // (avoiding a redundant JPEG encode/decode round-trip) or create an <img>.
+    const isCanvasSource = this.originalImage?.tagName === "CANVAS";
+    if (isCanvasSource) {
+      this.imageElement = this.originalImage;
+      this.imageElement.className = "crop-image";
+      const { width, height } = this._getSourceDimensions();
+      if (width > 0 && height > 0) {
+        this.imageElement.style.aspectRatio = `${width} / ${height}`;
+      }
+    } else {
+      this.imageElement = document.createElement("img");
+      this.imageElement.className = "crop-image";
+      this.imageElement.src = this.originalImage.src;
+    }
 
     // Create crop area
     const cropArea = document.createElement("div");
@@ -234,11 +282,18 @@ export class ImageCropper {
       }
     };
 
-    this.imageElement.onload = () => {
+    if (isCanvasSource) {
       initCropAndPerspective();
-    };
-    if (this.imageElement.complete && this.imageElement.naturalWidth > 0) {
-      initCropAndPerspective();
+      if (!initialized && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(initCropAndPerspective);
+      }
+    } else {
+      this.imageElement.onload = () => {
+        initCropAndPerspective();
+      };
+      if (this.imageElement.complete && this.imageElement.naturalWidth > 0) {
+        initCropAndPerspective();
+      }
     }
   }
 
@@ -275,8 +330,8 @@ export class ImageCropper {
       if (!this._appliedDetectedCorners && !this._hasUserMovedCorner) {
         if (this._detectedCorners) {
           this._applyDetectedCornersToUI(perspectiveArea);
-        } else if (this._detectedCornersPromise) {
-          await this._detectedCornersPromise;
+        } else {
+          await (this._detectedCornersPromise || this._startCornerDetection({ defer: false }));
           if (
             this.overlay &&
             this.overlay.dataset.cropMode === "perspective" &&
@@ -308,31 +363,39 @@ export class ImageCropper {
       normalizeDocumentLighting(canvas);
     }
 
-    // If the cropped canvas contains transparency, preserve it as PNG;
-    // otherwise use JPEG (0.95) to save space for flattened document pages.
-    const isTransparent = hasTransparency(canvas);
-    const mimeType = isTransparent ? "image/png" : "image/jpeg";
-    const quality = isTransparent ? undefined : 0.95;
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, mimeType, quality));
+    const blob = await encodeCanvasToBlob(canvas);
     this._close(blob);
   }
 
   async _applySimpleCropToCanvas(imgRect) {
     const cropArea = this.overlay.querySelector("#crop-area");
     const cropRect = cropArea.getBoundingClientRect();
+    const { width: srcW, height: srcH } = this._getSourceDimensions();
 
-    const scaleX = this.originalImage.naturalWidth / imgRect.width;
-    const scaleY = this.originalImage.naturalHeight / imgRect.height;
+    const scaleX = srcW / imgRect.width;
+    const scaleY = srcH / imgRect.height;
 
     const cropX = (cropRect.left - imgRect.left) * scaleX;
     const cropY = (cropRect.top - imgRect.top) * scaleY;
     const cropWidth = cropRect.width * scaleX;
     const cropHeight = cropRect.height * scaleY;
 
+    let outWidth = Math.max(1, Math.round(cropWidth));
+    let outHeight = Math.max(1, Math.round(cropHeight));
+    const downscaled = Math.max(outWidth, outHeight) > MAX_IMAGE_DIMENSION;
+    if (downscaled) {
+      const scale = MAX_IMAGE_DIMENSION / Math.max(outWidth, outHeight);
+      outWidth = Math.max(1, Math.round(outWidth * scale));
+      outHeight = Math.max(1, Math.round(outHeight * scale));
+    }
+
     const canvas = document.createElement("canvas");
-    canvas.width = cropWidth;
-    canvas.height = cropHeight;
+    canvas.width = outWidth;
+    canvas.height = outHeight;
     const ctx = canvas.getContext("2d");
+    if (downscaled) {
+      ctx.imageSmoothingQuality = "high";
+    }
 
     ctx.drawImage(
       this.originalImage,
@@ -342,8 +405,8 @@ export class ImageCropper {
       cropHeight,
       0,
       0,
-      cropWidth,
-      cropHeight,
+      outWidth,
+      outHeight,
     );
 
     return canvas;
@@ -363,8 +426,9 @@ export class ImageCropper {
     const containerRect = perspectiveArea.getBoundingClientRect();
     const imgOffsetX = imgRect.left - containerRect.left;
     const imgOffsetY = imgRect.top - containerRect.top;
-    const scaleX = this.originalImage.naturalWidth / imgRect.width;
-    const scaleY = this.originalImage.naturalHeight / imgRect.height;
+    const { width: srcW, height: srcH } = this._getSourceDimensions();
+    const scaleX = srcW / imgRect.width;
+    const scaleY = srcH / imgRect.height;
     const toSource = ({ x, y }) => ({
       x: (x - imgOffsetX) * scaleX,
       y: (y - imgOffsetY) * scaleY,
@@ -494,8 +558,9 @@ export class ImageCropper {
     if (!this._detectedCorners || !this.imageElement) return;
 
     const imgRect = this.imageElement.getBoundingClientRect();
-    const origW = this.originalImage.naturalWidth || imgRect.width;
-    const origH = this.originalImage.naturalHeight || imgRect.height;
+    const { width: srcW, height: srcH } = this._getSourceDimensions();
+    const origW = srcW || imgRect.width;
+    const origH = srcH || imgRect.height;
     // Not laid out yet (detection can finish before the crop image loads):
     // leave the flag unset so initCropAndPerspective applies the corners once
     // the image has a size, instead of skipping both defaults and detection.

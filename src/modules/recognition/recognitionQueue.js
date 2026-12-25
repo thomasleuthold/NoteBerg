@@ -330,6 +330,7 @@ export function enqueue(noteId, strokes, opts = {}) {
     if (opts.model !== undefined) existing.model = opts.model;
     if (opts.punctuation !== undefined) existing.punctuation = opts.punctuation;
     if (opts.breaks !== undefined) existing.breaks = opts.breaks;
+    if (opts.pageFormat !== undefined) existing.pageFormat = opts.pageFormat;
     // Replacing the strokes invalidates any partial work: the bands already
     // transcribed describe the previous ink.
     existing.fingerprint = fp;
@@ -358,6 +359,8 @@ export function enqueue(noteId, strokes, opts = {}) {
     // — half the bands from one engine and half from another is not a result.
     backend: opts.backend ?? "",
     model: opts.model ?? "",
+    // The note's page format when it has no PDF: the bands follow its breaks
+    pageFormat: opts.pageFormat ?? null,
     punctuation: opts.punctuation ?? true,
     breaks: opts.breaks ?? false,
     bandIndex: 0,
@@ -497,6 +500,7 @@ async function runJob(job) {
   try {
     const result = await forceRecognition(job.noteId, data.strokes, {
       signal: data.controller.signal,
+      pageFormat: job.pageFormat ?? undefined,
       onError: (err) => {
         failure = err;
       },

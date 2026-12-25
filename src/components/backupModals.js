@@ -30,6 +30,7 @@ import {
   getPasswordStrengthLabel,
 } from "../modules/encryption.js";
 import { escapeHtml } from "../utils/escapeHtml.js";
+import { focusSoon } from "../utils/focusSoon.js";
 
 const MIN_PASSWORD_LENGTH = 8;
 /**
@@ -184,7 +185,7 @@ export function showBackupPasswordDialog() {
       }
     });
   }
-  setTimeout(() => passwordInput.focus(), 100);
+  focusSoon(passwordInput);
   return result;
 }
 
@@ -222,7 +223,7 @@ export function showRestorePasswordPrompt({ wrong = false } = {}) {
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") submit();
   });
-  setTimeout(() => input.focus(), 100);
+  focusSoon(input);
   return result;
 }
 
@@ -257,7 +258,7 @@ export function showRestoreConfirmDialog({ scan, manifest }) {
     footerHtml: footer,
   });
   overlay.querySelector(".modal-confirm").addEventListener("click", () => close(true));
-  setTimeout(() => overlay.querySelector(".modal-confirm").focus(), 100);
+  focusSoon(overlay.querySelector(".modal-confirm"));
   return result.then((v) => v === true);
 }
 
@@ -484,6 +485,6 @@ export function showRestoreCompleteDialog(summary, { onOpenRecycleBin, notebooks
     close(true);
     onOpenRecycleBin?.();
   });
-  setTimeout(() => overlay.querySelector(".modal-confirm").focus(), 100);
+  focusSoon(overlay.querySelector(".modal-confirm"));
   return result.then(() => undefined);
 }

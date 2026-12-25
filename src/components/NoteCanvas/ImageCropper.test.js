@@ -20,8 +20,8 @@ describe("ImageCropper", () => {
       "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
     // Mock natural dimensions
-    Object.defineProperty(mockImage, "naturalWidth", { value: 100 });
-    Object.defineProperty(mockImage, "naturalHeight", { value: 100 });
+    Object.defineProperty(mockImage, "naturalWidth", { value: 100, configurable: true });
+    Object.defineProperty(mockImage, "naturalHeight", { value: 100, configurable: true });
 
     // Mock getBoundingClientRect on ALL <img> elements, not just mockImage:
     // ImageCropper.show() creates its own internal `this.imageElement` (a
@@ -44,11 +44,15 @@ describe("ImageCropper", () => {
     HTMLElement.prototype.releasePointerCapture = vi.fn();
     HTMLElement.prototype.hasPointerCapture = vi.fn(() => true);
 
+    detectDocumentCorners.mockReset();
     detectDocumentCorners.mockResolvedValue(null);
   });
 
   afterEach(() => {
-    // Cleanup DOM
+    // Cleanup DOM and close any open cropper so deferred detection does not leak
+    if (cropper?.overlay) {
+      cropper._close(null);
+    }
     const overlay = document.getElementById("crop-overlay");
     if (overlay) {
       overlay.remove();
@@ -345,6 +349,7 @@ describe("ImageCropper", () => {
       bl: { x: 5, y: 95 },
     });
     await detectionPromise;
+    await cropper._detectedCornersPromise;
     // Allow microtasks for finally() handler
     await new Promise((r) => setTimeout(r, 0));
 
@@ -407,11 +412,130 @@ describe("ImageCropper", () => {
   });
 
   describe("show() options", () => {
-    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const flush = async () => {
+      await cropper._detectedCornersPromise;
+      await new Promise((r) => setTimeout(r, 25));
+    };
     const cornerPos = (name) => {
       const handle = document.querySelector(`#perspective-area .perspective-${name}`);
       return [handle.style.left, handle.style.top];
     };
+
+    it("mounts #crop-overlay before running detectDocumentCorners", async () => {
+      let overlayAtDetection = null;
+      detectDocumentCorners.mockImplementation(async () => {
+        overlayAtDetection = document.getElementById("crop-overlay");
+        return null;
+      });
+
+      cropper.show(mockImage);
+      expect(document.getElementById("crop-overlay")).toBeTruthy();
+      expect(detectDocumentCorners).not.toHaveBeenCalled();
+
+      await flush();
+      expect(detectDocumentCorners).toHaveBeenCalledTimes(1);
+      expect(overlayAtDetection).toBe(document.getElementById("crop-overlay"));
+    });
+
+    it("skips detectDocumentCorners on open when autoDetectCorners is false and runs it lazily in perspective mode", async () => {
+      detectDocumentCorners.mockResolvedValue({
+        tl: { x: 10, y: 15 },
+        tr: { x: 85, y: 12 },
+        br: { x: 90, y: 92 },
+        bl: { x: 8, y: 88 },
+      });
+
+      cropper.show(mockImage, { autoDetectCorners: false });
+      fireEvent.load(document.querySelector(".crop-image"));
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(detectDocumentCorners).not.toHaveBeenCalled();
+
+      await cropper._switchCropMode("perspective");
+      expect(detectDocumentCorners).toHaveBeenCalledTimes(1);
+      expect(cornerPos("tl")).toEqual(["10px", "15px"]);
+    });
+
+    it("supports an HTMLCanvasElement source and crops it directly", async () => {
+      const srcCanvas = document.createElement("canvas");
+      srcCanvas.width = 200;
+      srcCanvas.height = 100;
+      vi.spyOn(srcCanvas, "getBoundingClientRect").mockReturnValue({
+        width: 200,
+        height: 100,
+        top: 0,
+        left: 0,
+        right: 200,
+        bottom: 100,
+        x: 0,
+        y: 0,
+      });
+
+      const promise = cropper.show(srcCanvas, { autoDetectCorners: false });
+      const overlay = document.getElementById("crop-overlay");
+      expect(overlay.querySelector("canvas.crop-image")).toBe(srcCanvas);
+
+      const outCtx = { drawImage: vi.fn() };
+      const outCanvas = {
+        width: 0,
+        height: 0,
+        getContext: vi.fn(() => outCtx),
+        toBlob: vi.fn((cb) => cb(new Blob(["ok"], { type: "image/jpeg" }))),
+      };
+      const originalCreateElement = document.createElement;
+      vi.spyOn(document, "createElement").mockImplementation((tag) => {
+        if (tag === "canvas") return outCanvas;
+        return originalCreateElement.call(document, tag);
+      });
+
+      const cropArea = document.getElementById("crop-area");
+      vi.spyOn(cropArea, "getBoundingClientRect").mockReturnValue({
+        left: 20,
+        top: 10,
+        width: 100,
+        height: 50,
+      });
+
+      cropper._applyCrop();
+      const result = await promise;
+      expect(result).toBeInstanceOf(Blob);
+      expect(outCanvas.width).toBe(100);
+      expect(outCanvas.height).toBe(50);
+      expect(outCtx.drawImage).toHaveBeenCalledWith(srcCanvas, 20, 10, 100, 50, 0, 0, 100, 50);
+    });
+
+    it("caps simple crop output dimensions to MAX_IMAGE_DIMENSION", async () => {
+      Object.defineProperty(mockImage, "naturalWidth", { value: 6000 });
+      Object.defineProperty(mockImage, "naturalHeight", { value: 4000 });
+
+      const promise = cropper.show(mockImage, { autoDetectCorners: false });
+      const outCtx = { drawImage: vi.fn(), imageSmoothingQuality: null };
+      const outCanvas = {
+        width: 0,
+        height: 0,
+        getContext: vi.fn(() => outCtx),
+        toBlob: vi.fn((cb) => cb(new Blob(["ok"], { type: "image/jpeg" }))),
+      };
+      const originalCreateElement = document.createElement;
+      vi.spyOn(document, "createElement").mockImplementation((tag) => {
+        if (tag === "canvas") return outCanvas;
+        return originalCreateElement.call(document, tag);
+      });
+
+      const cropArea = document.getElementById("crop-area");
+      vi.spyOn(cropArea, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 100,
+        height: 100,
+      });
+
+      cropper._applyCrop();
+      await promise;
+      expect(outCanvas.width).toBe(3072);
+      expect(outCanvas.height).toBe(2048);
+      expect(outCtx.imageSmoothingQuality).toBe("high");
+    });
 
     it("opens in perspective mode with lighting normalization and a custom cancel label", () => {
       cropper.show(mockImage, {

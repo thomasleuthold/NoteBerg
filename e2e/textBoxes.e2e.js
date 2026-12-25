@@ -221,7 +221,10 @@ test.describe("on a new note", () => {
     await expect.poll(() => content(page)).toMatch(/<table/);
     // Caret into the first body cell, then the table button: its actions
     await page.locator(".trumbowyg-editor tbody td").first().click();
-    await tap(await page.locator(".note-canvas__trumbowyg-toolbar .trumbowyg-table-button").boundingBox());
+    // The editor marks the button active a moment after the click: only then it offers the actions
+    const tableButton = page.locator(".note-canvas__trumbowyg-toolbar .trumbowyg-table-button");
+    await expect(tableButton).toHaveClass(/trumbowyg-active-button/);
+    await tap(await tableButton.boundingBox());
     const addRow = page.locator(".trumbowyg-tableAddRow-dropdown-button");
     await expect(addRow).toBeVisible();
 

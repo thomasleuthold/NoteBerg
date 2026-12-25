@@ -19,13 +19,25 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getAvailableCardSizes,
   getCardSize,
+  getScratchOutEnabled,
   migrateCardSizeFromSettings,
   setCardSize,
+  setScratchOutEnabled,
 } from "./displayPrefs.js";
 
 beforeEach(() => {
   localStorage.clear();
   vi.restoreAllMocks();
+});
+
+describe("getScratchOutEnabled / setScratchOutEnabled", () => {
+  it("is on until switched off, and remembers both choices", () => {
+    expect(getScratchOutEnabled()).toBe(true);
+    setScratchOutEnabled(false);
+    expect(getScratchOutEnabled()).toBe(false);
+    setScratchOutEnabled(true);
+    expect(getScratchOutEnabled()).toBe(true);
+  });
 });
 
 describe("getCardSize / setCardSize", () => {

@@ -429,16 +429,17 @@ async function unlockReader(reader) {
 }
 
 /**
- * "Replace everything" is refused while Nextcloud is connected: purging and
+ * "Replace everything" is refused while a sync is connected: purging and
  * re-uploading is indistinguishable from a mass deletion to the server. Offers
  * the disconnect inline. Returns false when the user backs out.
  */
-async function prepareReplaceAll(ctx) {
-  const { isAuthenticated, clearCredentials } = await ctx.loadNextcloudSync();
+export async function prepareReplaceAll(ctx) {
+  const { isAuthenticated, disconnectSync, clearCredentials } = await ctx.loadNextcloudSync();
   if (await isAuthenticated()) {
     const disconnect = await showReplaceAllBlockedDialog();
     if (!disconnect) return false;
-    await clearCredentials();
+    // Whichever sync provider is in use, not only Nextcloud's account
+    await (disconnectSync ?? clearCredentials)();
     window.dispatchEvent(new CustomEvent("nextcloud-auth-changed"));
   }
   const confirmed = await showConfirmDialog(
@@ -529,6 +530,8 @@ export async function runRestoreFlow(ctx) {
       progress = showProgressDialog(t("backup.progress.restoreTitle"));
       progress.indeterminate(t("backup.progress.purging"));
       await purgeLocalData();
+      const { clearPdfText } = await import("../modules/search/pdfText.js");
+      await clearPdfText();
       window.dispatchEvent(new CustomEvent("notes-updated"));
       scan = await scanRestore(reader, index); // everything is new now
       progress.close();

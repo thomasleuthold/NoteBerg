@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     GitHub is a published-release mirror, not a working remote. `origin`
-    (shiftcloud) keeps the real per-commit history; GitHub only ever receives
+    (the private working remote) keeps the real per-commit history; GitHub only ever receives
     one squashed commit per publish, so the day-to-day working rhythm -- when a
     feature was started, how often it was amended, when comments were written --
     never leaves the private remote.

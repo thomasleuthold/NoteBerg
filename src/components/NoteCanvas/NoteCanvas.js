@@ -8,6 +8,7 @@
 
 import { t } from "../../i18n/index.js";
 import { forceRecognition } from "../../modules/autoRecognition.js";
+import { normalizeContentBoxes } from "../../modules/boxShifts.js";
 import { getEncryptionKey, isAppUnlocked } from "../../modules/masterPassword.js";
 import {
   exitFullscreen,
@@ -15,18 +16,25 @@ import {
   onFullscreenChange,
   toggleFullscreen,
 } from "../../modules/ncFullscreen.js";
+import { storedMedia } from "../../modules/noteMerge.js";
 import { NoteVersioner } from "../../modules/noteVersions.js";
 import { downloadPdfBytes, exportNoteToPdf } from "../../modules/pdfExport.js";
-import { getPdfOutline, importPdf, loadPdfPage } from "../../modules/pdfManager.js";
+import { getPdfOutline, importPdf, loadPdfPage, openPdfFile } from "../../modules/pdfManager.js";
+import {
+  outlineFileId,
+  pageItemFor,
+  pageNavigatorItems,
+  pagesInOrder,
+} from "../../modules/pdfPageList.js";
 import { navigateTo } from "../../modules/router.js";
 import {
   adoptRemoteNote,
   cleanupNoteMedia,
-  deleteFile,
   deleteNote,
   generateId,
   getFile,
   getNote,
+  missingNoteMedia,
   noteSyncUnchanged,
   readStoredNoteText,
   registerPendingUpload,
@@ -37,6 +45,38 @@ import {
   updateNote,
   updateNoteCoalesced,
 } from "../../modules/storage.js";
+import {
+  closePageMenu,
+  renderPageButton,
+  showPageMenu,
+  stopPageButton,
+  updatePageButton,
+} from "./pdfPages/pageControls.js";
+import {
+  chooseBlankFormat,
+  choosePdfPages,
+  closePageDialog,
+  openPagesDialog,
+  pagesDialogElement,
+  refreshPagesDialog,
+} from "./pdfPages/pageDialogs.js";
+import {
+  blankPageItem,
+  deleteResultMessage,
+  pdfPageItems,
+  proposedFormat,
+} from "./pdfPages/pageItems.js";
+import {
+  currentPages,
+  deletePages,
+  insertPages,
+  PageLayoutCommand,
+} from "./pdfPages/pageLayout.js";
+import {
+  refusedBeforeAsking,
+  runPageOperation,
+  showPageNotice,
+} from "./pdfPages/pageOperationRunner.js";
 
 const _IS_NEXTCLOUD = import.meta.env.VITE_PLATFORM === "nextcloud";
 
@@ -54,8 +94,10 @@ function _isAndroid() {
   return typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
 }
 
+import { getScratchOutEnabled, setScratchOutEnabled } from "../../modules/displayPrefs.js";
 import { HELP_IDS } from "../../modules/helpGuidance.js";
 import { computeTakeIn, editorView } from "../../modules/liveTakeIn.js";
+import { fitRectToPage } from "../../modules/pageGeometry.js";
 import { isSharingEnabled, SHARING_PREF_EVENT } from "../../modules/sharing/enabled.js";
 import { getNotebookPermissions } from "../../modules/sharing/notePermissions.js";
 import {
@@ -354,6 +396,7 @@ export class NoteCanvas {
     this.eraserMode = "stroke"; // 'stroke' | 'part'
     this.eraserSize = 20; // diameter in screen pixels
     this.eraserHighlighterOnly = false;
+    this.scratchOutEnabled = getScratchOutEnabled(); // scribbling over ink in draw mode erases it
     this._partEraserOps = null; // Array of ops accumulated during a part-erase gesture
 
     // Bind methods
@@ -518,7 +561,11 @@ export class NoteCanvas {
     const keyOf = (s) => s.id ?? JSON.stringify(s);
     const { parts, stored } = delta;
     const { added, changed, order } = delta.strokes;
-    const incremental = !delta.strokesChanged && !delta.mediaChanged && !delta.backgroundChanged;
+    const incremental =
+      !delta.strokesChanged &&
+      !delta.mediaChanged &&
+      !delta.backgroundChanged &&
+      !delta.pageFormatChanged;
 
     // --- UPDATE IN-MEMORY DATA IN-PLACE ---
     // Modules (stroke manager, renderer) hold references to these arrays
@@ -549,6 +596,7 @@ export class NoteCanvas {
     data.tasks = parts.tasks;
     data.deletedTasks = parts.deletedTasks;
     data.tombstones = parts.tombstones;
+    const shiftsChanged = (parts.shifts?.length ?? 0) !== (data.shifts?.length ?? 0);
     data.shifts = parts.shifts;
     data.fieldVersions = parts.fieldVersions;
     data.penPresets = parts.penPresets ? normalizePenPresets(parts.penPresets) : data.penPresets;
@@ -560,6 +608,8 @@ export class NoteCanvas {
     data.title = parts.title;
     data.pdfSource = parts.pdfSource;
     data.background = parts.background;
+    data.pageFormat = parts.pageFormat;
+    if (this.renderer) this.renderer.pageFormat = data.pageFormat ?? null;
     data.recognition = parts.recognition;
     data.modified = stored.modified;
     data.lastSyncedEtag = stored.lastSyncedEtag;
@@ -593,6 +643,13 @@ export class NoteCanvas {
       this._renderPdfControls();
       // External changes moved strokes that undo commands address by index
       this.historyManager?.clear();
+      // The page list changed elsewhere: an open page dialog closes, with a
+      // message; what it offers may be gone (§4.3)
+      if (delta.mediaChanged) closePageDialog({ changed: true, nc: this });
+      // Pages added, removed or moved elsewhere: the chapters follow them
+      if (delta.mediaChanged && this.navigator) {
+        this._loadPdfOutline().then(() => this.navigator && this._updateNavigatorSubjects());
+      }
     }
     // Someone else's ink or media below the end of the page: room to scroll to it
     const needed = this._contentBottom() + CONTENT_PADDING_BELOW;
@@ -608,6 +665,8 @@ export class NoteCanvas {
       this.recordingManager.setRecordings(data.recordings);
       this.soundDialog?.refresh?.();
     }
+    // Shifts another device recorded: the text boxes here follow them too
+    if (shiftsChanged) this._placeBoxesByShifts();
     if (delta.tasksAhead) this._saveTasks();
     if (delta.tasksChanged) this._updateTaskCheckboxes();
     if (!incremental || delta.tasksChanged || added.some((s) => s.type === "marker")) {
@@ -754,7 +813,10 @@ export class NoteCanvas {
     this.contentHeight = Math.max(this._contentBottom() + CONTENT_PADDING_BELOW, height);
     const contentWidth = this.maxContentWidth;
 
-    // Initialize MediaManager
+    // Initialize MediaManager. What the renderer keeps on an item (a bitmap, a
+    // retry count) is not stored: one written before is dropped here, or a page
+    // would start with its retries used up
+    this.noteData.media = storedMedia(this.noteData.media);
     this.mediaManager = new MediaManager(noteId, this.noteData.media);
     this.mediaManager.setOnImageLoaded(() => this.renderer.forceRedraw());
 
@@ -762,6 +824,7 @@ export class NoteCanvas {
     this.mediaOverlay = new MediaOverlay(this.scroller.getViewportElement(), {
       onDelete: (id) => this.deleteSelectedMedia(id),
       onCrop: (id) => this.cropSelectedMedia(id),
+      onFitToPage: (id) => this.fitSelectedMediaToPage(id),
       onToFront: (id) => this.moveSelectedMediaToFront(id),
       onToBack: (id) => this.moveSelectedMediaToBack(id),
       onSelect: (id) => this._selectMediaById(id),
@@ -800,6 +863,8 @@ export class NoteCanvas {
     this.renderer.setMediaManager(this.mediaManager);
     this.renderer.showA4PageBreaks =
       !this.noteData.pdfSource && !this.mediaManager.getItems().some((i) => i.type === "pdf-page");
+    // The note's page format for its break lines (pdf_pages_design.md §8)
+    this.renderer.pageFormat = this.noteData.pageFormat ?? null;
     this.renderer.setContentSize(contentWidth, this.contentHeight);
     this.renderer.resize(width, height);
 
@@ -840,7 +905,7 @@ export class NoteCanvas {
       onTaskToggle: (taskId, checked) => this._toggleTask(taskId, checked),
       onTaskCycleStatus: (taskId) => this._cycleTaskStatus(taskId),
       onTaskProperties: (taskId) => this._openTaskPropertiesDialog(taskId),
-      // Pasted or dropped images become page images (text boxes DESIGN §12)
+      // Pasted or dropped images become page images (text_boxes_design.md §10)
       onImageInsert: (files, at) => this.insertImageFiles(files, at, { select: true }),
       getBackground: () => this.noteData?.background ?? "none",
       isTapCancelled: () => this._textTapCancelled,
@@ -848,6 +913,7 @@ export class NoteCanvas {
       isCanvasBusy: () => Boolean(this.selectedMediaId),
     });
     this.textEditorLayer.init(this.noteData.content || "");
+    this._placeBoxesByShifts();
     if (this.readOnly) this.textEditorLayer.setReadOnly(true);
 
     // While the note is open a sync or a collaborator can change its text: every
@@ -993,8 +1059,13 @@ export class NoteCanvas {
           if (action === "insert-pdf") this.insertPdf();
           if (action === "insert-space") this._setMode("insert-space");
         },
-        onUndo: () => this.historyManager?.undo(),
-        onRedo: () => this.historyManager?.redo(),
+        onUndo: () => this.undo(),
+        onRedo: () => this.redo(),
+        scratchOutEnabled: this.scratchOutEnabled,
+        onScratchOutChange: (enabled) => {
+          this.scratchOutEnabled = enabled;
+          setScratchOutEnabled(enabled);
+        },
         onEraserSettingsChange: ({ eraserMode, eraserSize, eraserHighlighterOnly }) => {
           if (eraserMode !== undefined) {
             this.eraserMode = eraserMode;
@@ -1158,7 +1229,7 @@ export class NoteCanvas {
       return;
     }
 
-    await this._insertImageFiles(files, { center });
+    await this._insertImageFiles(files, { center }, { skipProcessing: source === "camera" });
   }
 
   /**
@@ -1182,7 +1253,7 @@ export class NoteCanvas {
 
   /**
    * Insert image files as page images, as the insert button does: the text
-   * mode's paste and drop come here too (text boxes DESIGN §12), so a pasted
+   * mode's paste and drop come here too (text_boxes_design.md §10), so a pasted
    * picture can be moved, resized and cropped instead of sitting in the text.
    * @param {File[]} files
    * @param {{x: number, y: number}} [at] - Top-left corner of the first image in
@@ -1207,10 +1278,12 @@ export class NoteCanvas {
    * @param {{center?: {x: number, y: number}, topLeft?: {x: number, y: number}}} place -
    *   where the images go: centred on `center`, or with the first image's
    *   top-left corner at `topLeft`; neither, the viewport centre
-   * @param {{select?: boolean}} [options]
+   * @param {{select?: boolean, skipProcessing?: boolean}} [options] -
+   *   skipProcessing: store already-cropped/encoded files (e.g. camera captures)
+   *   directly without a redundant resize/compress round-trip
    * @private
    */
-  async _insertImageFiles(files, place = {}, { select = false } = {}) {
+  async _insertImageFiles(files, place = {}, { select = false, skipProcessing = false } = {}) {
     // Declared outside the try so the catch can clean up exactly the
     // placeholders this call created, and nothing a concurrent insert owns.
     const placeholderIds = [];
@@ -1293,31 +1366,49 @@ export class NoteCanvas {
         const placeholder = placeholders[i];
 
         try {
-          const processed = await processImageFile(file);
-
-          // Convert DataURL to Blob for storage.
-          // NC CSP blocks fetch() on data: URLs, so use direct base64 decode there.
-          // On native (Android/desktop WebView) the CSP likewise blocks data:
-          // fetches, so falling back to base64 decode is the normal, successful
-          // path — log at debug level rather than warning so it does not look
-          // like a failure in the session logs.
           let blob;
-          if (!_IS_NEXTCLOUD) {
+          let width;
+          let height;
+
+          if (skipProcessing) {
             try {
-              const res = await fetch(processed.dataUrl);
-              blob = await res.blob();
-            } catch (fetchErr) {
-              console.log("[NoteCanvas] fetch(dataUrl) blocked, using base64 fallback", fetchErr);
+              const size = await this._readImageSize(file);
+              blob = file;
+              width = size.width;
+              height = size.height;
+            } catch (_sizeErr) {
+              // Fall back to full processing if dimensions cannot be read directly
             }
           }
+
           if (!blob) {
-            const arr = processed.dataUrl.split(",");
-            const mime = arr[0].match(/:(.*?);/)[1];
-            const bstr = atob(arr[1]);
-            let n = bstr.length;
-            const u8arr = new Uint8Array(n);
-            while (n--) u8arr[n] = bstr.charCodeAt(n);
-            blob = new Blob([u8arr], { type: mime });
+            const processed = await processImageFile(file);
+            width = processed.width;
+            height = processed.height;
+
+            // Convert DataURL to Blob for storage.
+            // NC CSP blocks fetch() on data: URLs, so use direct base64 decode there.
+            // On native (Android/desktop WebView) the CSP likewise blocks data:
+            // fetches, so falling back to base64 decode is the normal, successful
+            // path — log at debug level rather than warning so it does not look
+            // like a failure in the session logs.
+            if (!_IS_NEXTCLOUD) {
+              try {
+                const res = await fetch(processed.dataUrl);
+                blob = await res.blob();
+              } catch (fetchErr) {
+                console.log("[NoteCanvas] fetch(dataUrl) blocked, using base64 fallback", fetchErr);
+              }
+            }
+            if (!blob) {
+              const arr = processed.dataUrl.split(",");
+              const mime = arr[0].match(/:(.*?);/)[1];
+              const bstr = atob(arr[1]);
+              let n = bstr.length;
+              const u8arr = new Uint8Array(n);
+              while (n--) u8arr[n] = bstr.charCodeAt(n);
+              blob = new Blob([u8arr], { type: mime });
+            }
           }
 
           const fileId = await saveFile(blob);
@@ -1326,8 +1417,8 @@ export class NoteCanvas {
           // triggered elsewhere during the awaits above replaces the item array
           // with fresh copies, orphaning `placeholder`.
           const resolved = this.mediaManager.resolvePendingItem(placeholder.id, fileId, {
-            width: processed.width / 2,
-            height: processed.height / 2,
+            width: width / 2,
+            height: height / 2,
           });
 
           // The placeholder is gone (note closed, or the insert was undone) —
@@ -1498,163 +1589,150 @@ export class NoteCanvas {
   }
 
   /**
-   * Insert a PDF into the note
+   * Insert a PDF (pdf_pages_design.md §5.2): into a note without pages, the first
+   * import as always (all pages, no dialog); into a note with pages, pages of
+   * another PDF, chosen, after the page in view.
    */
   async insertPdf() {
-    if (this.readOnly) return;
-    if (!this.noteData) return;
-    // Check for pdfSource OR existence of pdf-page items (fallback for data consistency)
-    const hasPdfPages = this.mediaManager?.getItems().some((i) => i.type === "pdf-page");
-    if (this.noteData.pdfSource || hasPdfPages) {
-      await showAlertDialog(
-        "PDF Already Imported",
-        "Only one PDF can be imported per note. Please remove the current PDF before importing a new one.",
-      );
-      return;
-    }
+    if (this.readOnly || !this.noteData) return;
+    const inView = this._pageButtonPage ?? this.pagesInOrder().at(-1) ?? null;
+    await this.addPdfPagesFromPicker(inView ? { after: inView.id } : "end");
+  }
 
-    this._pendingPdfImport = (async () => {
-      const file = await this._pickPdfFile();
-      if (!file) {
-        this._pendingPdfImport = null;
-        return;
-      }
-      const progress = showProgressDialog(t("canvas.pdf.importProgressTitle"));
-      try {
-        const { pages, fileId } = await importPdf(file, (phase, current, total) => {
-          if (phase === "upload") {
-            progress.update(1, 1, t("canvas.pdf.importProgressUpload"));
-          } else {
-            progress.update(current, total, t("canvas.pdf.importProgressPage", { current, total }));
-          }
-        });
-
-        if (pages.length > 0) {
-          // Anchor the stack at the very top of the canvas. Only one PDF may be
-          // imported per note (guarded above), so its pages *are* the document
-          // and must line up with the stroke and text layers, which both start
-          // at content Y=0. Inserting at the scroll position instead would push
-          // page 1 down by an arbitrary amount — every later page chains off its
-          // bottom, so that offset shifts the whole document, not just the gap.
-          const targetWidth = this.maxContentWidth || 1200;
-          let currentY = 0;
-
-          const insertedPages = [];
-          for (const page of pages) {
-            const scaleFactor = targetWidth / page.width;
-            const newItem = {
-              ...page,
-              width: targetWidth,
-              height: page.height * scaleFactor,
-              x: 0,
-              y: currentY,
-            };
-            currentY += newItem.height;
-            this.mediaManager.addItem(newItem);
-            insertedPages.push(newItem);
-          }
-
-          if (!this.noteData.pdfSource) {
-            this.noteData.pdfSource = fileId;
-          }
-
-          await this._saveMediaChanges((current, total) => {
-            // The last two steps are the note-JSON save and the orphan cleanup;
-            // the earlier steps are binary uploads. Label them accordingly so the
-            // dialog never freezes on the previous ("page N of N") message.
-            const isFinalizing = current > total - 2;
-            progress.update(
-              current,
-              total,
-              isFinalizing
-                ? t("canvas.pdf.importProgressFinalizing")
-                : t("canvas.pdf.importProgressSaving", { current, total }),
-            );
-          });
-          if (this.renderer) {
-            this.renderer.showA4PageBreaks = false;
-            this.renderer.forceRedraw();
-          }
-          this._renderPdfControls();
-          await this._updateNavigatorSubjects();
-          this.historyManager?.push(new InsertMediaCommand(insertedPages, fileId));
-
-          // Measure the pages we actually inserted, not the raw ones from
-          // importPdf: those carry unscaled PDF-point dimensions and their own
-          // y values, so an A4 import under-reported the bottom by roughly half
-          // and left the canvas too short to scroll to the end.
-          const lastPage = insertedPages[insertedPages.length - 1];
-          const bottom = lastPage.y + lastPage.height;
-          if (bottom > this.contentHeight) {
-            this._expandCanvas(bottom - this.contentHeight + 500);
-          }
-        }
-      } catch (error) {
-        console.error("[NoteCanvas] Failed to insert PDF:", error);
-        await showAlertDialog(t("canvas.pdf.importError"), error.message);
-      } finally {
-        progress.close();
-        this._pendingPdfImport = null;
-      }
-    })();
-    await this._pendingPdfImport;
+  /** The note's page items, top to bottom. */
+  pagesInOrder() {
+    return currentPages(this);
   }
 
   /**
-   * Render the PDF option button if a PDF is present
+   * Pick a PDF and add pages of it at a target (§5.2). A note without pages
+   * takes all of them, as the first import always did; otherwise the user
+   * chooses which, and may change the target.
+   * @param {"start"|"end"|{after: string}} target
+   */
+  async addPdfPagesFromPicker(target) {
+    if (await refusedBeforeAsking(this)) return undefined;
+    const file = await this._pickPdfFile();
+    if (!file) return undefined;
+    if (this.pagesInOrder().length === 0) return this.addPdfPages(file, null, "end");
+    let doc = null;
+    let choice = null;
+    try {
+      doc = await openPdfFile(file);
+      choice = await choosePdfPages(doc, this.pagesInOrder(), target);
+    } catch (error) {
+      console.error("[NoteCanvas] Reading the PDF failed:", error);
+      await showAlertDialog(t("canvas.pdf.importError"), error.message);
+      return undefined;
+    } finally {
+      doc?.destroy?.();
+    }
+    if (!choice) return undefined;
+    return this.addPdfPages(file, choice.selection, choice.target);
+  }
+
+  /**
+   * Add pages of a PDF file (§5.2): the single entry for the first import,
+   * added pages and the Android share target. The file is stored whole; the
+   * chosen pages become page items as wide as the content, put in place by
+   * the layout change.
+   * @param {Blob} file
+   * @param {number[]|null} pageSelection - 1-based pages; all when null
+   * @param {"start"|"end"|{after: string}} target
+   */
+  async addPdfPages(file, pageSelection, target) {
+    // Closing the note waits for the import (destroy), from whichever entry it came
+    const running = runPageOperation(this, async () => {
+      const progress = showProgressDialog(t("canvas.pdf.importProgressTitle"));
+      try {
+        const { pages } = await importPdf(file, (phase, current, total) => {
+          if (phase === "upload") progress.update(1, 1, t("canvas.pdf.importProgressUpload"));
+          else
+            progress.update(current, total, t("canvas.pdf.importProgressPage", { current, total }));
+        });
+        // Closed meanwhile: nothing to add the pages to
+        if (!this.noteData || !this.mediaManager) return undefined;
+        const items = pdfPageItems(pages, pageSelection, this.maxContentWidth || 1200);
+        if (items.length === 0) return undefined;
+        const command = insertPages(this, items, target, {
+          // The insert's own media save uploads the file: its progress shows here
+          onProgress: (current, total) => {
+            // The last two steps are the note-JSON save and the orphan cleanup
+            const finalizing = current > total - 2;
+            progress.update(
+              current,
+              total,
+              finalizing
+                ? t("canvas.pdf.importProgressFinalizing")
+                : t("canvas.pdf.importProgressSaving", { current, total }),
+            );
+          },
+        });
+        await this._mediaSaveRunning;
+        return command;
+      } catch (error) {
+        console.error("[NoteCanvas] Failed to add PDF pages:", error);
+        await showAlertDialog(t("canvas.pdf.importError"), error.message);
+        return undefined;
+      } finally {
+        progress.close();
+      }
+    });
+    this._pendingPdfImport = running;
+    try {
+      return await running;
+    } finally {
+      if (this._pendingPdfImport === running) this._pendingPdfImport = null;
+    }
+  }
+
+  /** Insert a blank page at a target, its format chosen in a dialog (§6). */
+  async insertBlankPageWithDialog(target) {
+    const pages = this.pagesInOrder();
+    if (pages.length === 0) return undefined;
+    if (await refusedBeforeAsking(this)) return undefined;
+    const neighbour =
+      target === "start"
+        ? pages[0]
+        : target === "end"
+          ? pages.at(-1)
+          : (pages.find((p) => p.id === target?.after) ?? pages.at(-1));
+    const format = await chooseBlankFormat(proposedFormat(neighbour, this.noteData?.pageFormat));
+    if (!format) return undefined;
+    return this.insertBlankPage(target, format);
+  }
+
+  /** The Pages dialog, with the page in view selected (§5.1). */
+  openPagesDialog(pageId = null) {
+    if (this.readOnly || this.pagesInOrder().length === 0) return null;
+    return openPagesDialog(this, pageId);
+  }
+
+  /** A short message over the canvas (§4.4). */
+  _showPageNotice(text) {
+    showPageNotice(this._pageNoticeContainer(), text);
+  }
+
+  /**
+   * The floating page button (pdf_pages_design.md §5.1), when the note has pages
+   * (blank ones included) and may be edited.
    * @private
    */
   _renderPdfControls() {
-    // Remove existing if any. This method is the single writer of
-    // _pdfControlsEl, so the cached reference below can be trusted by the
-    // per-frame position update without re-querying the DOM.
-    const existing =
-      this._pdfControlsEl || this.containerElement.querySelector(".note-canvas__pdf-controls");
-    if (existing) existing.remove();
-    this._pdfControlsEl = null;
-
-    // Check for pdfSource OR existence of pdf-page items (fallback for data consistency)
-    const hasPdfPages = this.mediaManager?.getItems().some((i) => i.type === "pdf-page");
-    if (!this.noteData.pdfSource && !hasPdfPages) return;
-    // The PDF menu only edits the note (removing the PDF, its pages)
-    if (this.readOnly) return;
-
-    const scrollerContainer = this.containerElement.querySelector(
-      ".note-canvas__scroller-container",
-    );
-    if (!scrollerContainer) return;
-
-    const controls = document.createElement("div");
-    controls.className = "note-canvas__pdf-controls";
-    controls.style.position = "absolute";
-    controls.style.zIndex = "1"; // Above canvas
-
-    const btn = document.createElement("button");
-    btn.className = "note-canvas__pdf-btn";
-    btn.title = "PDF Options";
-    btn.style.background = "var(--bg-secondary)";
-    btn.style.border = "1px solid var(--border-color)";
-    btn.style.borderRadius = "50%";
-    btn.style.width = "40px";
-    btn.style.height = "40px";
-    btn.style.display = "flex";
-    btn.style.alignItems = "center";
-    btn.style.justifyContent = "center";
-    btn.style.cursor = "pointer";
-    btn.style.boxShadow = "0 2px 5px rgba(0,0,0,0.1)";
-    btn.style.color = "var(--text-primary)";
-
-    btn.innerHTML = getIcon("pdf", 20);
-
-    btn.onclick = (e) => {
-      e.stopPropagation();
-      this._showPdfOptions(e.clientX, e.clientY);
-    };
-
-    controls.appendChild(btn);
-    scrollerContainer.appendChild(controls);
-    this._pdfControlsEl = controls;
-    this._updatePdfControlsPosition();
+    renderPageButton(this);
+    // Called whenever the pages changed (an undo by shortcut too): shown at
+    // once, not after the sync that follows a page operation
+    refreshPagesDialog();
+    // The first time a note shows the page button on this device: what it does
+    const button = this._pdfControlsEl?.querySelector("button");
+    if (button) {
+      const pages = getHelpContent().firstPages;
+      startHelpTour(
+        HELP_IDS.FIRST_PAGES,
+        [{ target: button, title: pages.title, body: pages.body }],
+        getHelpLabels(),
+      );
+    }
   }
 
   /**
@@ -1713,78 +1791,16 @@ export class NoteCanvas {
   }
 
   _updatePdfControlsPosition(frame = null) {
-    // Cached rather than queried: this runs on every frame of the scroll RAF,
-    // for a node created once by _renderPdfControls.
-    const controls = this._pdfControlsEl;
-    if (!controls) return;
-
-    const firstPage = this._getFirstPdfPage();
-    if (!firstPage) return;
-
-    const { scrollLeft, scrollTop, offsetX } = frame || this._getFrameContext();
-
-    const pageRightX = firstPage.x + firstPage.width;
-    const pageTopY = firstPage.y;
-    const screenX = pageRightX * this.zoomScale - scrollLeft + offsetX;
-    const screenY = pageTopY * this.zoomScale - scrollTop;
-    controls.style.left = `${screenX - 50}px`; // 50px from right edge (40px btn + 10px margin)
-    controls.style.top = `${screenY + 10}px`;
+    updatePageButton(this, frame);
   }
 
   /**
-   * Show PDF options menu
+   * The page menu for the page in view (§5.1).
    * @private
    */
   _showPdfOptions(x, y) {
     if (this.readOnly) return;
-    const existing = document.getElementById("pdf-options-menu");
-    if (existing) existing.remove();
-
-    const menu = document.createElement("div");
-    menu.id = "pdf-options-menu";
-    menu.className =
-      "note-canvas-toolbar__options-dialog note-canvas-toolbar__options-dialog--open";
-    menu.style.position = "fixed";
-
-    // Calculate position to prevent cutoff
-    const menuWidth = 180;
-    let left = x - menuWidth + 40;
-    if (left + menuWidth > window.innerWidth - 10) {
-      left = window.innerWidth - menuWidth - 10;
-    }
-    menu.style.left = `${left}px`;
-    menu.style.top = `${y + 10}px`;
-    menu.style.zIndex = "1000";
-
-    menu.innerHTML = `
-      <div class="note-canvas-toolbar__options-content">
-        <div class="note-canvas-toolbar__options-section">
-          <button class="note-canvas-toolbar__delete-btn" id="pdf-delete-btn">
-            ${getIcon("trash", 16)} ${t("canvas.pdf.delete")}
-          </button>
-        </div>
-      </div>
-    `;
-
-    document.body.appendChild(menu);
-
-    const deleteBtn = menu.querySelector("#pdf-delete-btn");
-    deleteBtn.onclick = () => {
-      this.deletePdf();
-      menu.remove();
-      document.removeEventListener("pointerdown", closeMenu);
-    };
-
-    const closeMenu = (e) => {
-      if (!menu.contains(e.target)) {
-        menu.remove();
-        document.removeEventListener("pointerdown", closeMenu);
-      }
-    };
-
-    setTimeout(() => {
-      document.addEventListener("pointerdown", closeMenu);
-    }, 0);
+    showPageMenu(this, this._pageButtonPage ?? this.pagesInOrder()[0] ?? null, x, y);
   }
 
   /**
@@ -1910,44 +1926,17 @@ export class NoteCanvas {
   }
 
   /**
-   * Initialize the note navigator widget.
+   * The navigator's chapters: the outline of the note's first PDF, mapped onto
+   * the pages of that file where they are now. Run again when the pages move
+   * (a take-in that changes the media), or the chapters point at old places.
    * @private
-   * @param {string|null} autoNavigateTaskId - Task ID to scroll to on load
    */
-  async _initNavigator(autoNavigateTaskId = null) {
-    const scrollerContainer = this.containerElement.querySelector(
-      ".note-canvas__scroller-container",
-    );
-    if (!scrollerContainer) return;
-
-    this.navigator = new NoteNavigator(scrollerContainer, {
-      onNavigate: (contentY, subjectKey, item) => {
-        if (!this.scroller) return;
-        const scrollToTop = subjectKey === "pdf-page" || subjectKey === "pdf-chapter";
-        const viewportHeight = this.scroller.getViewportSize().height / this.scroller.zoomScale;
-        const targetScrollY = scrollToTop
-          ? Math.max(0, contentY)
-          : Math.max(0, contentY - viewportHeight / 2);
-
-        // Ensure canvas is large enough to scroll to this position
-        if (targetScrollY + viewportHeight > this.contentHeight) {
-          this._expandCanvas(targetScrollY + viewportHeight - this.contentHeight + 500);
-          // Force reflow
-          this.scroller.container.offsetHeight;
-        }
-
-        this.scroller.scrollTo(0, targetScrollY, false);
-
-        if (item?.bounds) {
-          this._highlightTaskRegion(item.bounds);
-        }
-      },
-    });
-
-    // Load PDF outline if a PDF is present
-    const pdfPages = this.mediaManager?.getItems().filter((i) => i.type === "pdf-page");
-    if (pdfPages && pdfPages.length > 0) {
-      const fileId = this.noteData.pdfSource || pdfPages[0].fileId;
+  async _loadPdfOutline() {
+    this._pdfOutline = null;
+    const mediaItems = this.mediaManager?.getItems() ?? [];
+    if (pagesInOrder(mediaItems).length > 0) {
+      // One outline: the note's first PDF's, mapped onto the pages of that file
+      const fileId = outlineFileId(this.noteData, mediaItems);
       if (fileId) {
         try {
           const outline = await getPdfOutline(fileId);
@@ -1955,7 +1944,7 @@ export class NoteCanvas {
             // Map outline entries to precise content Y positions
             const mappedEntries = await Promise.all(
               outline.map(async (entry) => {
-                const pageItem = pdfPages.find((p) => p.pageIndex === entry.pageIndex);
+                const pageItem = pageItemFor(mediaItems, fileId, entry.pageIndex);
                 if (!pageItem) return null;
 
                 // If destY is available, compute precise position within the page
@@ -1982,6 +1971,58 @@ export class NoteCanvas {
         }
       }
     }
+  }
+
+  /**
+   * Scroll to a content position: to the viewport's top, or its middle.
+   * @private
+   */
+  _scrollToContent(contentY, { toTop = false } = {}) {
+    if (!this.scroller) return;
+    const viewportHeight = this.scroller.getViewportSize().height / this.scroller.zoomScale;
+    const targetScrollY = Math.max(0, toTop ? contentY : contentY - viewportHeight / 2);
+
+    // Ensure canvas is large enough to scroll to this position
+    if (targetScrollY + viewportHeight > this.contentHeight) {
+      this._expandCanvas(targetScrollY + viewportHeight - this.contentHeight + 500);
+      // Force reflow
+      this.scroller.container.offsetHeight;
+    }
+
+    this.scroller.scrollTo(0, targetScrollY, false);
+  }
+
+  /** Scroll to a page's top (a double click in the Pages dialog, §5.1). */
+  goToPage(id) {
+    const page = this.pagesInOrder().find((p) => p.id === id);
+    if (page) this._scrollToContent(page.y, { toTop: true });
+  }
+
+  /**
+   * Initialize the note navigator widget.
+   * @private
+   * @param {string|null} autoNavigateTaskId - Task ID to scroll to on load
+   */
+  async _initNavigator(autoNavigateTaskId = null) {
+    const scrollerContainer = this.containerElement.querySelector(
+      ".note-canvas__scroller-container",
+    );
+    if (!scrollerContainer) return;
+
+    this.navigator = new NoteNavigator(scrollerContainer, {
+      onNavigate: (contentY, subjectKey, item) => {
+        if (!this.scroller) return;
+        this._scrollToContent(contentY, {
+          toTop: subjectKey === "pdf-page" || subjectKey === "pdf-chapter",
+        });
+
+        if (item?.bounds) {
+          this._highlightTaskRegion(item.bounds);
+        }
+      },
+    });
+
+    await this._loadPdfOutline();
 
     await this._updateNavigatorSubjects();
 
@@ -2043,14 +2084,9 @@ export class NoteCanvas {
     }
 
     // 2. PDF pages
-    const pdfPages = this.mediaManager?.getItems().filter((i) => i.type === "pdf-page");
-    if (pdfPages && pdfPages.length > 0) {
-      const sorted = [...pdfPages].sort((a, b) => a.y - b.y);
-      subjects.push({
-        key: "pdf-page",
-        label: "Pages",
-        items: sorted.map((p) => ({ y: p.y, label: `Page ${p.pageIndex}` })),
-      });
+    const pageItems = pageNavigatorItems(this.mediaManager?.getItems());
+    if (pageItems.length > 0) {
+      subjects.push({ key: "pdf-page", label: "Pages", items: pageItems });
     }
 
     // 3. PDF chapters
@@ -2247,6 +2283,7 @@ export class NoteCanvas {
           ...recordings.filter((r) => !r.deleted).map((r) => r.fileId),
           ...(this.noteData.media ?? []).map((i) => i.fileId),
           this.noteData.pdfSource,
+          ...(this.historyManager?.referencedFileIds() ?? []), // D12, as in _runMediaSave
         ].filter(Boolean);
         await cleanupNoteMedia(noteId, notebookId, validFileIds).catch((e) =>
           console.error("[NoteCanvas] WebDAV orphan recording cleanup failed:", e),
@@ -2294,7 +2331,8 @@ export class NoteCanvas {
     }
 
     // 2. PDF text matches — find precise Y position of each match within pages
-    const pdfPages = this.mediaManager?.getItems().filter((i) => i.type === "pdf-page");
+    // Blank pages have no text (pdf_pages_design.md §6)
+    const pdfPages = this.mediaManager?.getItems().filter((i) => i.type === "pdf-page" && !i.blank);
     if (pdfPages && pdfPages.length > 0) {
       const pageChecks = pdfPages.map(async (pageItem) => {
         try {
@@ -2585,7 +2623,7 @@ export class NoteCanvas {
    * @returns {Promise<string>} the sync's outcome; "full" when the full sync must run
    * @private
    */
-  async _liveSyncOpenNote() {
+  async _liveSyncOpenNote({ force = false } = {}) {
     const noteId = this.noteId;
     const { liveSyncOpenNote } = await import("../../modules/liveNoteSync.js");
     const { outcome, delta } = await liveSyncOpenNote({
@@ -2593,13 +2631,22 @@ export class NoteCanvas {
       notebookId: this.noteData?.notebookId ?? null,
       ask: (message) => this._askWorker({ ...message, key: this._encryptionKey() }),
       view: () => this._editorView(),
-      isIdle: () => this.liveRefresh?.isIdle() ?? true,
+      // A page operation waits for nothing: the user asked for it now
+      isIdle: () => force || (this.liveRefresh?.isIdle() ?? true),
+      force,
     });
-    if (delta && this.noteId === noteId && this.isInitialized && !this._deferWhileWriting()) {
+    if (
+      delta &&
+      this.noteId === noteId &&
+      this.isInitialized &&
+      (force || !this._deferWhileWriting())
+    ) {
       perfSync("take-in apply", () => this._applyTakeIn(delta));
-      // The text came with it into storage: LiveText merges it (off the main thread)
+      // The text came with it into storage: LiveText merges it (off the main
+      // thread). A page operation waits for it: its boxes decide what moves
       if (this.liveText && delta.stored.content !== this.liveText.expected) {
-        this.liveText.reconcile();
+        const reconciled = this.liveText.reconcile();
+        if (force) await reconciled;
       }
     }
     return outcome;
@@ -2613,15 +2660,18 @@ export class NoteCanvas {
    * or overwrite it with an editor that does not show it yet.
    * @private
    */
-  async _liveCheckNextcloud() {
+  async _liveCheckNextcloud({ force = false } = {}) {
     const noteId = this.noteId;
-    const seen = await remoteNoteChange(noteId);
+    // A page operation must know (D13): a look that cannot tell throws (strict)
+    const seen = await remoteNoteChange(noteId, { strict: force });
     if (!seen || this.noteId !== noteId) return undefined;
     const later = (reason) => {
       console.debug(`[NoteCanvas] Live check: change found, taken in later (${reason})`);
       return "deferred";
     };
-    if (!this.liveRefresh?.isIdle()) return later("the user is writing");
+    // A page operation takes the change in now: the user asked for it (D13)
+    const idle = () => force || this.liveRefresh?.isIdle();
+    if (!idle()) return later("the user is writing");
     if (this.liveText && !this.liveText.canTakeIn) return later("the text is being reconciled");
 
     // Read, parsed and merged in the note-file worker, strokes and text alike;
@@ -2630,14 +2680,17 @@ export class NoteCanvas {
     const read = await perfAsync("live take-in (worker)", () =>
       takeInStoredNote(noteId, this._editorView(), text),
     );
-    if (!read || this.noteId !== noteId || !this.isInitialized) return undefined;
+    if (this.noteId !== noteId || !this.isInitialized) return undefined;
+    // The changed note could not be read: not taken in
+    if (!read) return force ? "failed" : undefined;
     // A save of ours came between: it merged with what it found and announced
     // that ("merge" datachange), so the editor takes it in that way
     if (!noteSyncUnchanged(noteId, seen)) {
       console.debug("[NoteCanvas] Live check: a save of ours merged the change meanwhile");
-      return undefined;
+      // A page operation looks once more once that is taken in
+      return force ? "deferred" : undefined;
     }
-    if (!this.liveRefresh?.isIdle()) return later("the user is writing");
+    if (!idle()) return later("the user is writing");
     if (this.liveText && !this.liveText.canTakeIn) return later("the text is being reconciled");
     // Typed since the text was sent: the merge no longer fits it
     if (text && this.liveText.snapshot().editorText !== text.editorText) {
@@ -2804,6 +2857,15 @@ export class NoteCanvas {
    */
   _onTextContentChange(html, { skipTaskCleanup = false } = {}) {
     if (this.readOnly) return;
+    // A box moved here (by the user or a page operation) gets a fresh shift
+    // record before it is saved (pdf_pages_design.md D11)
+    if (this.versions) {
+      const stamped = this.versions.stampBoxes(html, this.noteData);
+      if (stamped.records.size > 0) {
+        this.textEditorLayer?.setBoxRecords(stamped.records);
+        html = stamped.html;
+      }
+    }
     this.noteData.content = html;
     this.textChanged = true;
 
@@ -2923,10 +2985,33 @@ export class NoteCanvas {
   _adoptText(html) {
     this.noteData.content = html;
     this.textEditorLayer.replaceContent(html);
+    // From storage: not the user's doing; boxes then follow the note's shifts
+    this.versions?.rememberBoxes(html);
+    queueMicrotask(() => this._placeBoxesByShifts());
     this.textEditorLayer.renderTaskCheckboxes(this.noteData.tasks);
     // Undo steps were recorded against the old text; replaying one would undo the other version
     this.historyManager?.clear();
     if (this.activeSearchQuery) this._highlightSearchTerms(this.activeSearchQuery);
+  }
+
+  /**
+   * Show every text box that follows recorded shifts where the shifts the note
+   * knows put it (pdf_pages_design.md D11, boxShifts.js), and save that: a box
+   * made elsewhere during a page operation here, or one this editor holds
+   * while another device's page operation arrives. Not an edit of the user's.
+   * @private
+   */
+  _placeBoxesByShifts() {
+    const layer = this.textEditorLayer;
+    // Also run from a microtask: the editor may be gone by then
+    if (typeof layer?.getContent !== "function" || !this.noteData) return;
+    const html = layer.getContent();
+    const placed = normalizeContentBoxes(html, this.noteData.shifts);
+    if (placed === html) return;
+    layer.replaceContent(placed);
+    this.versions?.rememberBoxes(placed);
+    if (this.readOnly) this.noteData.content = placed;
+    else this._onTextContentChange(placed, { skipTaskCleanup: true });
   }
 
   /** The local encryption key, when the app is unlocked. @private */
@@ -3361,7 +3446,7 @@ export class NoteCanvas {
     // Check for scratch-out gesture (only in draw mode)
     if (this.mode === "draw" && this.strokeManager.currentStroke) {
       const stroke = this.strokeManager.currentStroke;
-      if (this._isScratchGesture(stroke)) {
+      if (this.scratchOutEnabled && this._isScratchGesture(stroke)) {
         this._handleScratchErase(stroke);
         this.strokeManager.cancelCurrentStroke();
         this.renderer.forceRedraw(); // Clear the gesture stroke from screen
@@ -3418,14 +3503,14 @@ export class NoteCanvas {
     // Undo: Ctrl+Z (or Cmd+Z on Mac)
     if ((e.ctrlKey || e.metaKey) && e.key === "z" && !e.shiftKey) {
       e.preventDefault();
-      this.historyManager?.undo();
+      this.undo();
       return;
     }
 
     // Redo: Ctrl+Y or Ctrl+Shift+Z (or Cmd+Shift+Z on Mac)
     if ((e.ctrlKey || e.metaKey) && (e.key === "y" || (e.key === "z" && e.shiftKey))) {
       e.preventDefault();
-      this.historyManager?.redo();
+      this.redo();
       return;
     }
 
@@ -4533,6 +4618,58 @@ export class NoteCanvas {
     }
   }
 
+  /**
+   * Fit the selected image to the page it is mainly on, keeping its
+   * aspect ratio and rotation and snapping its visual top-left to (0, 0) on
+   * that page.
+   * @param {string} id - Media item ID
+   */
+  fitSelectedMediaToPage(id) {
+    if (this.readOnly) return;
+    const item = this.mediaManager?.getItems().find((i) => i.id === id);
+    if (!item || item.type !== "image") return;
+
+    const fitted = fitRectToPage(item, this.maxContentWidth, {
+      format: this._virtualPageFormat(),
+      pageItems: this.pagesInOrder(),
+    });
+    if (!fitted) return;
+
+    const unchanged =
+      Math.abs(item.x - fitted.x) < 0.01 &&
+      Math.abs(item.y - fitted.y) < 0.01 &&
+      Math.abs(item.width - fitted.width) < 0.01 &&
+      Math.abs(item.height - fitted.height) < 0.01;
+    if (unchanged) return;
+
+    const initialState = {
+      x: item.x,
+      y: item.y,
+      width: item.width,
+      height: item.height,
+      rotation: item.rotation || 0,
+    };
+    const finalState = {
+      x: fitted.x,
+      y: fitted.y,
+      width: fitted.width,
+      height: fitted.height,
+      rotation: fitted.rotation,
+    };
+
+    this.historyManager?.push(new TransformMediaCommand(id, initialState, finalState));
+    this.mediaManager.updateItem(id, finalState);
+
+    const needed = Math.max(this._contentBottom(), fitted.pageBottom) + CONTENT_PADDING_BELOW;
+    if (needed > this.contentHeight) {
+      this._expandCanvas(needed - this.contentHeight);
+    }
+
+    this._saveMediaChanges();
+    this.renderer.forceRedraw();
+    this._updateMediaOverlay();
+  }
+
   moveSelectedMediaToFront(id) {
     // Find original index for undo
     const items = this.mediaManager.getItems();
@@ -4643,60 +4780,46 @@ export class NoteCanvas {
     const persistableItems = items.filter((i) => !i.pending);
     // Strip non-serializable properties (renderable, loading, error) before sending to worker
     // These are runtime-only properties used for rendering, not persisted data
-    const serializableMedia = persistableItems.map(
-      ({
-        renderable: _renderable,
-        renderableScale: _renderableScale,
-        loading: _loading,
-        error: _error,
-        ...rest
-      }) => rest,
-    );
+    // (the one list of them: noteMerge's storedMedia)
+    const liveCopies = storedMedia(persistableItems);
+    // The persisted view is a deep copy of its own. The live list below becomes
+    // `liveCopies`, and the renderer keeps writing `renderable` (a canvas) onto
+    // those objects, also during the awaits of the upload pass; sending them
+    // would fail to clone ("HTMLCanvasElement object could not be cloned") and
+    // lose the change, which new pages (many items rendering at once) made certain.
+    const serializableMedia = structuredClone(liveCopies);
     noteData.media = serializableMedia;
     // setItems replaces the live list with these copies, so any pending
     // placeholder must be carried over — dropping it would erase the spinner
     // mid-insert and leave resolvePendingItem() with nothing to resolve. Kept
     // out of noteData.media, which is the persisted view.
     const pendingItems = items.filter((i) => i.pending);
-    mediaManager.setItems(
-      pendingItems.length > 0 ? [...serializableMedia, ...pendingItems] : serializableMedia,
-    );
+    mediaManager.setItems(pendingItems.length > 0 ? [...liveCopies, ...pendingItems] : liveCopies);
 
     if (_IS_NEXTCLOUD) {
       // Stamped now, before the uploads: the editor may change more meanwhile
       const versionFields = this._versionFields("media");
       const notebookId = noteData.notebookId ?? null;
-      // Deduplicate by fileId — pdf-page items all share the same fileId (the PDF blob).
-      // pdfSource is the same file and is uploaded separately below, so skip it here too.
-      const uploadedIds = new Set();
-      if (noteData.pdfSource) uploadedIds.add(noteData.pdfSource);
-      const uniqueMediaItems = serializableMedia.filter((i) => {
-        if (!i.fileId || uploadedIds.has(i.fileId)) return false;
-        uploadedIds.add(i.fileId);
-        return true;
-      });
-      const hasPdfSource = !!noteData.pdfSource;
-      // Phases reported to onProgress: each media upload, the PDF upload, the note
-      // JSON save, and the orphan cleanup. Report each phase BEFORE it starts so the
-      // dialog reflects the in-flight work (a large PDF upload is slow and otherwise
-      // leaves the label frozen on the previous phase). step is 1-based.
-      const totalSteps = uniqueMediaItems.length + (hasPdfSource ? 1 : 0) + 2;
+      // Upload only the files the server does not hold yet, each once: pdf-page
+      // items share their PDF's fileId, and a file never changes under its id,
+      // so the note's PDFs are not sent again on every media save (pdf_pages_design.md
+      // §3). Listed once per save.
+      const missing = await missingNoteMedia(noteId, notebookId, [
+        noteData.pdfSource,
+        ...serializableMedia.map((i) => i.fileId),
+      ]);
+      // Phases reported to onProgress: each upload, the note JSON save, and the
+      // orphan cleanup. Report each phase BEFORE it starts so the dialog reflects
+      // the in-flight work (a large PDF upload is slow and otherwise leaves the
+      // label frozen on the previous phase). step is 1-based.
+      const totalSteps = missing.length + 2;
       let step = 0;
-      for (const item of uniqueMediaItems) {
+      for (const fileId of missing) {
         onProgress?.(++step, totalSteps);
-        const blob = await getFile(item.fileId);
+        const blob = await getFile(fileId);
         if (blob) {
-          await saveMediaForNote(blob, item.fileId, noteId, notebookId).catch((e) =>
-            console.error("[NoteCanvas] WebDAV media upload failed:", item.fileId, e),
-          );
-        }
-      }
-      if (hasPdfSource) {
-        onProgress?.(++step, totalSteps);
-        const pdfBlob = await getFile(noteData.pdfSource);
-        if (pdfBlob) {
-          await saveMediaForNote(pdfBlob, noteData.pdfSource, noteId, notebookId).catch((e) =>
-            console.error("[NoteCanvas] WebDAV PDF upload failed:", e),
+          await saveMediaForNote(blob, fileId, noteId, notebookId).catch((e) =>
+            console.error("[NoteCanvas] WebDAV media upload failed:", fileId, e),
           );
         }
       }
@@ -4723,6 +4846,10 @@ export class NoteCanvas {
         ...liveFileIds,
         noteData.pdfSource,
         ...(noteData.recordings ?? []).filter((r) => !r.deleted).map((r) => r.fileId),
+        // What an undo or redo can bring back (pdf_pages_design.md D12): deleting it
+        // here would also drop it from the file cache, and the restored item
+        // would stay blank for good
+        ...(this.historyManager?.referencedFileIds() ?? []),
       ].filter(Boolean);
       await cleanupNoteMedia(noteId, notebookId, validFileIds).catch((e) =>
         console.error("[NoteCanvas] WebDAV orphan media cleanup failed:", e),
@@ -6355,64 +6482,88 @@ export class NoteCanvas {
   }
 
   /**
-   * Delete the imported PDF and all its pages
+   * Delete pages (pdf_pages_design.md D4, §5.3): an empty page is removed, a page
+   * with anything on it becomes a blank page of its size. No confirmation: it
+   * is one undo step and destroys nothing; a short message says what happened
+   * (§4.4).
+   * @param {string[]} ids
    */
-  async deletePdf() {
-    if (this.readOnly) return;
-    if (!this.noteData.pdfSource) return;
-
-    const confirmed = await showConfirmDialog(
-      t("canvas.pdf.deleteConfirmTitle"),
-      t("canvas.pdf.deleteConfirmMsg"),
-      t("common.delete"),
-      "btn-danger",
-    );
-
-    if (!confirmed) return;
-
-    // 1. Identify PDF pages and capture data for undo
-    const pdfPages = this.mediaManager.getItems().filter((i) => i.type === "pdf-page");
-    const sourceFileId = this.noteData.pdfSource;
-
-    // Record undo command BEFORE deleting (need full item data)
-    if (pdfPages.length > 0) {
-      this.historyManager?.push(
-        new DeleteMediaCommand(
-          pdfPages.map((p) => ({ ...p })),
-          true,
-          sourceFileId,
-        ),
-      );
-    }
-
-    // 2. Remove PDF pages
-    pdfPages.forEach((p) => {
-      this.noteData.deletedMedia.push(p.id);
-      this.mediaManager.removeItem(p.id);
-      if (this.pdfTextLayerManager) {
-        this.pdfTextLayerManager.onPageRemoved(p.id);
-      }
+  async deletePages(ids) {
+    return runPageOperation(this, async () => {
+      const result = await deletePages(this, ids, { loadPage: loadPdfPage });
+      showPageNotice(this._pageNoticeContainer(), deleteResultMessage(result));
+      return result;
     });
+  }
 
-    // 3. Remove source reference
-    this.noteData.pdfSource = null;
+  /** "Delete PDF": every page deleted through the same path (D4). */
+  async deletePdf() {
+    if (this.readOnly) return undefined;
+    const ids = currentPages(this).map((p) => p.id);
+    if (ids.length === 0) return undefined;
+    return this.deletePages(ids);
+  }
 
-    // 3. Save changes (triggers sync via dirty flag in StrokeManager)
-    await this._saveMediaChanges();
+  /**
+   * Insert a blank page (DESIGN §6) at a target ("start", "end" or {after: id}),
+   * in a format ({size, orientation}); only in a note that has pages.
+   */
+  async insertBlankPage(target, format) {
+    if (currentPages(this).length === 0) return undefined;
+    return runPageOperation(this, () =>
+      insertPages(this, [blankPageItem(format, this.maxContentWidth || 1200)], target),
+    );
+  }
 
-    // 4. Cleanup local file (fire and forget)
-    if (sourceFileId) {
-      deleteFile(sourceFileId).catch(() => {});
+  /**
+   * The note's page format for its virtual pages (pdf_pages_design.md §8): its
+   * `pageFormat` while it has no pages of its own, else undefined (A4).
+   * @private
+   */
+  _virtualPageFormat() {
+    if (this.pagesInOrder().length > 0) return undefined;
+    return this.noteData?.pageFormat ?? undefined;
+  }
+
+  /** Where the page notice shows: in the Pages dialog while it covers the canvas. @private */
+  _pageNoticeContainer() {
+    const dialog = pagesDialogElement();
+    if (dialog) return dialog;
+    return this.containerElement?.querySelector(".note-canvas__scroller-container") ?? null;
+  }
+
+  /**
+   * Undo, through the page-operation rules when the step is a page operation
+   * (D13: synced around it, refused offline; refused, it stays on the stack).
+   */
+  async undo() {
+    return this._historyStep("undo");
+  }
+
+  async redo() {
+    return this._historyStep("redo");
+  }
+
+  /** @private */
+  async _historyStep(which) {
+    const history = this.historyManager;
+    if (!history) return false;
+    // Typing not yet recorded is the latest step: on the stack before choosing
+    // what to undo (and never pushed from inside the undo itself)
+    this.textEditorLayer?.flushHistory?.();
+    const stackOf = () => (which === "undo" ? history.undoStack : history.redoStack);
+    const next = stackOf()?.at(-1);
+    if (!(next instanceof PageLayoutCommand)) return history[which]();
+    this.textEditorLayer?.commitEditing?.();
+    // The sync before it may have cleared the history (a change taken in), or
+    // typing may have become a step meanwhile: then this step is not the one asked for
+    const done = await runPageOperation(this, () =>
+      stackOf()?.at(-1) === next ? history[which]() : false,
+    );
+    if (!done && next.refusal === "content") {
+      await showAlertDialog(t("canvas.pages.refusedTitle"), t("canvas.pages.undoHasContent"));
     }
-
-    // destroy() may have run during the await — guard the renderer.
-    if (this.renderer) {
-      this.renderer.showA4PageBreaks = true;
-      this.renderer.forceRedraw();
-    }
-    this._renderPdfControls();
-    this._pdfOutline = null;
-    await this._updateNavigatorSubjects();
+    return Boolean(done);
   }
 
   /**
@@ -6508,7 +6659,10 @@ export class NoteCanvas {
     const { countBands } = await import("../../modules/recognition/pageRasterizer.js");
     const { getQuota } = await import("../../modules/recognition/aiProvider.js");
     const chosen = await showRecognitionOptionsDialog({
-      pageCount: countBands(strokes, { maxImageEdge: cfg.maxImageEdge }),
+      pageCount: countBands(strokes, {
+        maxImageEdge: cfg.maxImageEdge,
+        pageFormat: this._virtualPageFormat(),
+      }),
       model: cfg.model,
       quota: await getQuota(),
     });
@@ -6516,6 +6670,7 @@ export class NoteCanvas {
 
     const job = enqueue(this.noteId, strokes, {
       title: this.noteData.title || "",
+      pageFormat: this._virtualPageFormat(),
       backend: cfg.provider,
       model: cfg.model,
       punctuation: chosen.punctuation,
@@ -6691,6 +6846,13 @@ export class NoteCanvas {
    * Clean up all resources
    */
   destroy() {
+    // Page dialogs and the page menu belong to this note: closed with it (a
+    // dialog's promise resolves as cancelled, so nothing waits on it)
+    closePageDialog();
+    closePageMenu();
+    stopPageButton(this);
+    this._pdfControlsEl = null;
+
     // Step 1: Force-flush any pending content to the worker immediately.
     // Text content must be flushed before recognition (which reads DB content) so
     // the DB reflects the latest hasContent flag. Strokes must be flushed too.
@@ -6827,6 +6989,8 @@ export class NoteCanvas {
     }
 
     if (this.historyManager) {
+      // Nothing can be undone any more: files only the history needed can go (D12)
+      this.strokeManager?.deleteUnusedFiles([...(this.historyManager.seenFileIds ?? [])]);
       this.historyManager.destroy();
       this.historyManager = null;
     }

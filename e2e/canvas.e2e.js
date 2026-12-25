@@ -42,6 +42,46 @@ test("a lasso-moved stroke is stored moved, and undo/redo replay the move", asyn
   await expect.poll(async () => (await storedStroke(page)).x[0]).toBeCloseTo(movedX, 0);
 });
 
+test("scribbling over ink erases it only while the scratch-out eraser is on", async ({ page }) => {
+  const liveStrokes = async () => {
+    const [note] = await readQuickNotes(page);
+    return (note?.strokes ?? []).filter((s) => !s._deleted).length;
+  };
+  const scribble = () =>
+    drawStroke(
+      page,
+      Array.from({ length: 13 }, (_, i) => [i % 2 ? 0.5 : 0.3, 0.4 + i * 0.002]),
+    );
+
+  const toggle = page.locator(".note-canvas-toolbar__scratch-out-btn");
+  // Drawing may close the pen toolbar; the pen button opens it again
+  const showPens = async () => {
+    if (!(await toggle.isVisible())) await page.click("#nc-tool-draw");
+  };
+
+  await createQuickNote(page, "Scratch-out");
+  await page.click("#nc-tool-draw");
+  await drawStroke(page, [
+    [0.35, 0.41],
+    [0.45, 0.41],
+  ]);
+  await expect.poll(liveStrokes).toBe(1);
+
+  // Off: the scribble is ink like any other
+  await showPens();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await scribble();
+  await expect.poll(liveStrokes).toBe(2);
+
+  // On again: it erases what it covers and leaves no ink itself
+  await showPens();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await scribble();
+  await expect.poll(liveStrokes).toBe(0);
+});
+
 test("ink and text survive the app being backgrounded and then killed", async ({
   page,
   context,

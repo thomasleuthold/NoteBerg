@@ -103,6 +103,16 @@ describe("planBands", () => {
   const CONTENT_WIDTH = 1200;
   const PAGE_H = 841.89 / (595.28 / 1200); // ≈ 1696.7
 
+  it("follows the note's page format (pdf_pages_design.md §8)", () => {
+    const letterLandscape = (1200 * 612) / 792;
+    const bands = planBands({ minY: 0, maxY: letterLandscape * 2 }, CONTENT_WIDTH, {
+      size: "letter",
+      orientation: "landscape",
+    });
+    expect(bands).toHaveLength(2);
+    expect(bands[1].contentY).toBeCloseTo(letterLandscape, 6);
+  });
+
   it("emits one image per virtual page", () => {
     const bands = planBands({ minY: 0, maxY: PAGE_H * 2.5 }, CONTENT_WIDTH);
     expect(bands).toHaveLength(3);

@@ -4,6 +4,7 @@
  */
 
 import { t } from "../i18n/index.js";
+import { focusSoon } from "../utils/focusSoon.js";
 import { getIcon } from "../utils/icons.js";
 
 const IS_NEXTCLOUD = import.meta.env.VITE_PLATFORM === "nextcloud";
@@ -140,7 +141,8 @@ const licenses = [
   },
   {
     name: "cpal",
-    description: "Cross-platform audio I/O library for Rust (Windows WASAPI audio capture)",
+    description:
+      "Cross-platform audio I/O library for Rust (Windows WASAPI and Linux ALSA audio capture)",
     url: "https://github.com/RustAudio/cpal",
     license: "Apache License 2.0",
     licenseUrl: "https://github.com/RustAudio/cpal/blob/master/LICENSE",
@@ -151,6 +153,22 @@ const licenses = [
     url: "https://github.com/ruuda/hound",
     license: "Apache License 2.0",
     licenseUrl: "https://github.com/ruuda/hound/blob/master/license",
+  },
+  {
+    name: "rtrb",
+    description:
+      "Realtime-safe single-producer single-consumer ring buffer for Rust (desktop audio capture)",
+    url: "https://github.com/mgeier/rtrb",
+    license: "MIT License / Apache License 2.0",
+    licenseUrl: "https://github.com/mgeier/rtrb/blob/main/LICENSE-MIT",
+  },
+  {
+    name: "zip",
+    description:
+      "Reading and writing ZIP archives in Rust with AES-256 encryption (backup & restore)",
+    url: "https://github.com/zip-rs/zip2",
+    license: "MIT License",
+    licenseUrl: "https://github.com/zip-rs/zip2/blob/master/LICENSE",
   },
   {
     name: "keyring",
@@ -362,5 +380,5 @@ export function showLicensesDialog() {
   document.addEventListener("keydown", keyHandler);
 
   // Focus the Close button so ENTER/SPACE dismiss it.
-  setTimeout(() => closeBtn?.focus(), 100);
+  if (closeBtn) focusSoon(closeBtn);
 }

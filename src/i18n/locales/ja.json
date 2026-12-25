@@ -55,6 +55,7 @@
       "placeholder": "ノートを検索...",
       "button": "検索",
       "searching": "検索中...",
+      "readingPdf": "PDF {{pdf}}/{{pdfs}} を読み取り中、{{page}}/{{pages}} ページ",
       "noResults": "検索条件に一致するノートが見つかりません。",
       "clearTitle": "検索をクリア",
       "foundInText": "テキスト内で見つかりました",
@@ -126,7 +127,9 @@
       "about": "このアプリについて",
       "aiProvider": "AI アクセス",
       "backup": "バックアップ",
-      "tasks": "タスク"
+      "tasks": "タスク",
+      "syncProvider": "同期サービス",
+      "cloud": "{{service}} 同期"
     },
     "appearance": {
       "theme": "テーマ",
@@ -159,7 +162,7 @@
     },
     "security": {
       "encryptLocal": "ローカルデータを暗号化",
-      "encryptLocalDesc": "この端末にローカル保存されたノートを暗号化します"
+      "encryptLocalDesc": "この端末上のノートの内容を、PDF・画像・録音を含めて暗号化します。タイトルは暗号化されません。"
     },
     "sharing": {
       "descApp": "他のNextcloudユーザーとノートブックを共有し、一緒に編集できます。オフにすると、共有されたノートブックはこのブラウザで非表示になります。何も削除されません。",
@@ -328,7 +331,7 @@
       "searchAllPlaceholder": "すべてのモデルを検索…"
     },
     "mcp": {
-      "windowsOnly": "MCPサーバーはWindowsアプリでのみ利用できます。",
+      "desktopOnly": "MCPサーバーはデスクトップアプリでのみ利用できます。",
       "enableLabel": "MCPサーバーを有効にする",
       "enableDesc": "AIアシスタント（例: Claude Desktop）が、ローカルのトークン保護接続経由でノートブックとノートを読み取れるようにします。デフォルトでは無効です。",
       "statusLabel": "ステータス",
@@ -402,7 +405,7 @@
       "resetPasswordDesc": "マスターパスワードと暗号化キーを消去します。新しいパスワードの設定が必要になります。",
       "resetPasswordBtn": "マスターパスワードをリセット",
       "resetPasswordConfirmTitle": "マスターパスワードをリセット",
-      "resetPasswordConfirmMsg": "⚠️ この操作でマスターパスワードと暗号化キーが消去されます。<br><br>リセット後、暗号化を使用するには新しいマスターパスワードを設定する必要があります。<br><br><strong>注意:</strong> 暗号化されたノートは暗号化されたままとなり、元のパスワードなしでは復号できません。",
+      "resetPasswordConfirmMsg": "⚠️ この操作でマスターパスワードと暗号化キーが消去されます。<br><br>リセット後、暗号化を使用するには新しいマスターパスワードを設定する必要があります。<br><br><strong>注意:</strong> ノートとファイルは先に復号されます。アプリが現在のパスワードをシステムから読み取れない場合、それらは復元できません。",
       "resetPasswordConfirmBtn": "パスワードをリセット",
       "resetPasswordSuccessTitle": "マスターパスワードをリセットしました",
       "resetPasswordSuccessMsg": "✓ マスターパスワードが消去されました。暗号化を有効にすることで新しいパスワードを設定できます。",
@@ -436,8 +439,8 @@
     },
     "encryption": {
       "enabledLocalTitle": "暗号化が有効になりました",
-      "enabledLocalMsg": "✓ マスターパスワードが作成され、ローカルデータの暗号化が有効になりました。新しいノートは暗号化されます。",
-      "disabledLocalMsg": "ローカルデータの暗号化が無効になりました。既に暗号化されたノートは暗号化されたままです。",
+      "enabledLocalMsg": "✓ ローカルデータの暗号化が有効になりました。既存のノートとファイルをバックグラウンドで暗号化しています。",
+      "disabledLocalMsg": "ローカルデータの暗号化が無効になりました。暗号化されたノートとファイルをバックグラウンドで復号しています。",
       "updatedTitle": "暗号化設定を更新しました"
     },
     "help": {
@@ -451,6 +454,10 @@
       "intro": "一度設定すれば、すべての AI 機能で利用できます。",
       "providerLabel": "プロバイダー",
       "providerDesc": "このデバイスが利用できる AI サービス",
+      "allowHttpLabel": "平文の HTTP を許可",
+      "allowHttpDesc": "平文の http で接続できるエンドポイント（例：ローカルネットワーク内のモデルサーバー）を許可します。通信は暗号化されません。デフォルトではオフです。",
+      "allowHttpOffStoredEndpoint": "保存済みのエンドポイントはリモートホストへの暗号化されていない http を使用しているため、https に切り替えるかこの設定を再度オンにするまで拒否されます。",
+      "allowHttpSaveFailed": "この設定を保存できませんでした。もう一度お試しください。",
       "providerNone": "未設定",
       "providerOpenAi": "OpenAI 互換（LM Studio、Ollama、クラウド API）",
       "providerReplicate": "Replicate",
@@ -484,6 +491,83 @@
       "enablePrioritiesDesc": "タスクマーカーに優先度を設定できるようにします",
       "defaultSort": "デフォルトのタスク並べ替え",
       "defaultSortDesc": "マーカー概要タブでの初期並べ替え順"
+    },
+    "syncProvider": {
+      "label": "同期先",
+      "desc": "ノートを同期するサービスを選びます。同時に使えるのは1つだけです。",
+      "switchTitle": "同期サービスを変更しますか？",
+      "switchMsg": "今後、ノートは {{name}} と同期されます。最初の同期ではすべてアップロードされます。以前のサービス上のデータはそのまま残ります。",
+      "switchBtn": "変更",
+      "switchFailed": "同期サービスを変更できませんでした",
+      "cloudLimits": "ノートブックの共有と、開いているノートのライブ同期は Nextcloud でのみ利用できます。"
+    },
+    "cloud": {
+      "connectLabel": "{{service}} に接続",
+      "connectDesc": "{{company}} アカウントでサインインしてください。NoteBerg は {{service}} 内の専用フォルダーにのみアクセスします。",
+      "signIn": "{{company}} でサインイン",
+      "signInAgain": "再度サインイン",
+      "reauthLabel": "再度サインイン",
+      "reauthDesc": "サインインの有効期限が切れたか、取り消されました。同期を続けるには再度サインインしてください。",
+      "cancel": "キャンセル",
+      "waitingForBrowser": "ブラウザーでのサインインを待っています…",
+      "signInCancelled": "サインインをキャンセルしました",
+      "connected": "{{service}} に接続済み",
+      "setupLabel": "パスフレーズでノートを保護",
+      "setupDesc": "ノートは {{service}} に送信される前に、この端末で暗号化されます。パスフレーズを決めてください。各端末で一度だけ入力します。",
+      "noRecovery": "忘れたパスフレーズは復元できません。パスフレーズがないと、同期したノートは読めなくなります。",
+      "passphraseLabel": "パスフレーズ",
+      "passphraseConfirmLabel": "パスフレーズを再入力",
+      "setupBtn": "パスフレーズを設定",
+      "passphraseTooShort": "パスフレーズは {{min}} 文字以上必要です。",
+      "passphraseMismatch": "2つの入力が一致しません。",
+      "joinLabel": "パスフレーズを入力",
+      "joinDesc": "この {{service}} フォルダー内のノートは暗号化されています。最初の端末で決めたパスフレーズを入力してください。",
+      "joinBtn": "ロック解除",
+      "wrongPassphrase": "パスフレーズが違います。",
+      "blockedLabel": "このフォルダーは使えません",
+      "blockedDesc": "{{service}} 内の NoteBerg フォルダーには、NoteBerg が暗号化していないデータがすでに含まれています。{{service}} でそのフォルダーを削除するか、サインアウトして別のアカウントを使ってください。",
+      "unknownLabel": "{{service}} に接続できません",
+      "unknownDesc": "NoteBerg はフォルダーを確認できませんでした。接続を確認して、もう一度お試しください。",
+      "retry": "再試行",
+      "encryptedNote": "ノートはこの端末を離れる前に暗号化されます。",
+      "syncNow": "今すぐ同期",
+      "syncing": "同期中…",
+      "syncComplete": "完了：アップロード {{uploaded}} 件、ダウンロード {{downloaded}} 件、競合 {{conflicts}} 件",
+      "syncSkipped": "同期をスキップしました",
+      "syncFailed": "同期に失敗しました：{{message}}",
+      "testBtn": "接続をテスト",
+      "testing": "テスト中…",
+      "testOk": "{{email}} として接続済み",
+      "step": {
+        "signin": "サインイン",
+        "reach": "{{service}} への接続",
+        "folder": "アプリフォルダー",
+        "encryption": "パスフレーズ"
+      },
+      "signOut": "サインアウト",
+      "signOutConfirm": "このデバイスで {{service}} からサインアウトしますか？ノートはこのデバイスと {{service}} に残ります。暗号化している場合、再接続にはパスフレーズが必要です。",
+      "chooseLabel": "{{service}} のノートを暗号化しますか？",
+      "chooseDesc": "ノートを {{service}} にどう保存するか選びます。選択は一度だけで、すべてのデバイスに適用されます。",
+      "optEncrypt": "ノートを暗号化する（推奨）",
+      "optEncryptDesc": "ノートは送信前にこのデバイスで暗号化されるため、{{company}} は内容を読めません。パスフレーズは各デバイスで一度入力します。忘れたパスフレーズは復元できません。",
+      "optPlain": "暗号化しない",
+      "optPlainDesc": "ノートはそのまま {{service}} に保存されます。覚えるパスフレーズはなく、{{service}} 上でファイルを読めます。",
+      "plainWarning": "同期した内容はすべてのデバイス分を含め {{company}} が読めます。後から変更するには、{{service}} の NoteBerg フォルダーを削除して同期し直す必要があります。",
+      "setupPlainBtn": "暗号化せずに同期",
+      "joinPlainLabel": "このフォルダーは暗号化されていません",
+      "joinPlainDesc": "{{service}} の NoteBerg フォルダーは、最初のデバイスで暗号化なしに設定されました。このデバイスもその選択に従い、ノートをそのまま {{service}} に保存します。",
+      "joinPlainBtn": "暗号化なしで続行",
+      "plainNote": "ノートは暗号化されずに {{service}} に保存されています。",
+      "scopeMissing": "{{service}} へのアクセスが許可されませんでした。もう一度サインインし、NoteBerg が専用の保存領域を使えるようにする権限にチェックを入れてください。",
+      "notConfigured": "このビルドの NoteBerg は {{service}} にサインインできません。ビルドに必要な設定が不足しています。"
+    },
+    "onedrive": {
+      "advanced": "詳細設定：独自のアプリ登録を使う",
+      "advancedDesc": "独自の Microsoft アプリ登録が必要な組織向けです。空欄の場合は NoteBerg のものを使います。すべての端末で同じものを使う必要があります。",
+      "clientIdLabel": "アプリケーション（クライアント）ID",
+      "authorityLabel": "テナント（ID またはドメイン）",
+      "saveConfig": "保存",
+      "configSaved": "保存しました。次回のサインインから有効です。"
     }
   },
   "modals": {
@@ -561,8 +645,8 @@
       "titleMigration": "🔒 データを保護する",
       "titleNew": "🔒 マスターパスワードを作成",
       "migrationHeading": "セキュリティを強化しています！",
-      "migrationDesc": "データを暗号化して保護するため、マスターパスワードを作成してください。既存のデータは自動的に暗号化されます。",
-      "description": "マスターパスワードはすべてのデータを暗号化します。覚えやすく強力なパスワードを選んでください。",
+      "migrationDesc": "ノートの内容を暗号化するため、マスターパスワードを作成してください。既存のノートとファイルは自動的に暗号化されます。タイトルは暗号化されません。",
+      "description": "マスターパスワードは、PDF・画像・録音を含むノートの内容を暗号化します。タイトルは暗号化されません。覚えやすく強力なパスワードを選んでください。",
       "passwordLabel": "マスターパスワード",
       "passwordPlaceholder": "マスターパスワードを入力",
       "confirmLabel": "パスワードの確認",
@@ -684,6 +768,8 @@
       "highlightTitle": "ハイライト {{num}}"
     },
     "penDialog": {
+      "scratchOutOn": "塗りつぶし消去：オン（ペンで筆跡の上を塗りつぶすと消去）",
+      "scratchOutOff": "塗りつぶし消去：オフ（塗りつぶしは筆跡として残ります）",
       "lineWidth": "線の太さ: ",
       "color": "色",
       "colorTitle": "色 {{num}}",
@@ -721,6 +807,7 @@
     "media": {
       "select": "選択",
       "crop": "トリミング",
+      "fitToPage": "ページに合わせる",
       "sendToFront": "最前面へ",
       "sendToBack": "最背面へ",
       "delete": "削除"
@@ -742,8 +829,6 @@
     },
     "pdf": {
       "delete": "PDF を削除",
-      "deleteConfirmTitle": "PDF を削除",
-      "deleteConfirmMsg": "この PDF ドキュメントを削除してもよろしいですか？すべてのページが削除されます。",
       "exportError": "PDF の書き出しに失敗しました",
       "importError": "PDFのインポートに失敗しました",
       "exportProgressTitle": "PDF を書き出し中",
@@ -799,6 +884,50 @@
       "resize": "ドラッグして幅を変更",
       "toolbarHint": "テキストをタップするか、ページをタップして新しく始めます",
       "options": "テキストボックスのオプション"
+    },
+    "pages": {
+      "buttonTitle": "ページ",
+      "menuDeletePage": "このページを削除",
+      "menuInsertBlank": "このページの後に白紙ページを挿入",
+      "menuAddFromPdf": "このページの後に PDF からページを追加",
+      "menuPages": "ページ...",
+      "dialogTitle": "ページ",
+      "deleteSelected": "削除",
+      "addFromPdf": "PDF から...",
+      "addBlank": "白紙ページ...",
+      "targetLabel": "挿入位置",
+      "targetStart": "先頭",
+      "targetEnd": "末尾",
+      "targetAfter": "{{n}} ページの後",
+      "selectionCount_one": "{{count}} 件選択",
+      "selectionCount_other": "{{count}} 件選択",
+      "pageLabel": "{{n}} ページ",
+      "blankLabel": "白紙",
+      "blankTitle": "白紙ページを挿入",
+      "size": "サイズ",
+      "sizeA4": "A4",
+      "sizeLetter": "レター",
+      "orientation": "向き",
+      "portrait": "縦",
+      "landscape": "横",
+      "insert": "挿入",
+      "selectTitle": "PDF からページを追加",
+      "selectAll": "すべて",
+      "selectNone": "なし",
+      "add": "追加",
+      "resultRemoved_one": "{{count}} ページを削除しました",
+      "resultRemoved_other": "{{count}} ページを削除しました",
+      "resultBlanked_one": "内容があるため {{count}} ページを白紙ページとして残しました",
+      "resultBlanked_other": "内容があるため {{count}} ページを白紙ページとして残しました",
+      "resultKept_one": "内容があるため白紙ページ {{count}} ページを残しました",
+      "resultKept_other": "内容があるため白紙ページ {{count}} ページを残しました",
+      "refusedTitle": "ページは変更されていません",
+      "refusedRecognition": "AI 認識がこのノートを処理している間はページを変更できません。",
+      "undoHasContent": "追加したページに内容があるため削除できません。先にページ上の内容を消してください。",
+      "closedByChange": "別のデバイスでページが変更されました。もう一度「ページ」を開いてください。",
+      "helpDeleted": "削除したページは保存された PDF ファイル内に残ります。内容のあるページは白紙ページになります。空になったらもう一度削除してください。",
+      "formatLabel": "ページ形式",
+      "formatHelp": "ノートに PDF がない間、改ページ、書き出し、認識に使われます。インクは移動しません。"
     }
   },
   "recycleBin": {
@@ -859,7 +988,7 @@
     "progress": "{{current}} / {{total}}",
     "welcome": {
       "title": "ようこそ",
-      "body": "変更は作業中に自動保存されます——保存ボタンはありません。ノートを閉じると、同期を設定している場合は Nextcloud にも同期されます。"
+      "body": "変更は作業中に自動保存されます——保存ボタンはありません。ノートを閉じると、同期を設定している場合はあわせて同期されます。"
     },
     "pan": {
       "title": "移動とズーム",
@@ -900,6 +1029,10 @@
     "firstTextBox": {
       "title": "テキストボックス",
       "body": "ページをタップすると、その位置にテキストボックスが作られます。上のバーをドラッグすると移動し、右端をドラッグすると幅が変わります。テキストのすぐ下をタップすると続きを書けます。"
+    },
+    "firstPages": {
+      "title": "ページ",
+      "body": "このボタンは表示中の PDF ページ用です。ページを削除したり、その後に白紙ページや別の PDF のページを挿入したり、「ページ」を開いてすべてを表示したりできます。内容のあるページを削除すると、完全には削除されず白紙ページになり、すべての変更は元に戻せます。複数デバイス間で同期している場合は、編集した PDF が正しく表示・エクスポートされるよう、すべてのデバイスを 0.5.45 以降に更新してください。"
     }
   },
   "backup": {
@@ -1149,5 +1282,26 @@
     "deletedByOwner": {
       "notice": "所有者がこのノートを削除しました。あなたが書いた内容は、所有者のごみ箱にノートと一緒に保管されています。"
     }
+  },
+  "syncProgress": {
+    "listing": "サーバーの内容を確認中…",
+    "downloading": "ダウンロード中 {{done}}/{{total}} · 全体の{{percent}}%",
+    "checking": "ノートを確認中 {{done}}/{{total}} · 全体の{{percent}}%",
+    "comparing": "サーバーと比較中 {{done}}/{{total}} · 全体の{{percent}}%",
+    "uploading": "アップロード中 {{done}}/{{total}} · 全体の{{percent}}%",
+    "saving": "保存中 {{done}}/{{total}} · 全体の{{percent}}%"
+  },
+  "storageWarning": {
+    "writeFailedFull": "最近の変更を保存できませんでした。このデバイスのストレージがいっぱいです。空き容量を確保してください。保存できるようになるまで、このメッセージは表示されたままです。",
+    "writeFailedError": "ストレージエラーのため、最近の変更を保存できませんでした。保存できるようになるまで、このメッセージは表示されたままです。",
+    "lowSpace": "このデバイスのストレージがほぼいっぱいです。変更を保存し続けられるよう、空き容量を確保してください。",
+    "dismiss": "閉じる"
+  },
+  "rating": {
+    "title": "NoteBergはお役に立っていますか？",
+    "message": "NoteBergは無料のオープンソースアプリで、広告はありません。Google Playでの評価は、ほかの人がこのアプリを見つける助けになります。少しお時間をいただき、評価していただけるとうれしいです。",
+    "rateNow": "今すぐ評価",
+    "later": "あとで通知",
+    "never": "今後表示しない"
   }
 }

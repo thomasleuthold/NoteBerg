@@ -210,6 +210,79 @@ describe("MockWebDAVServer fixture", () => {
     expect(hrefs.some((h) => h.includes("/nb10"))).toBe(false);
   });
 
+  it("keeps the exact bytes of a binary body, through a plain PUT and through a chunked upload", async () => {
+    const server = new MockWebDAVServer();
+    server.files.set("/NoteBerg/m", { isCollection: true, mtime: new Date() });
+    // Bytes above 127 are not valid UTF-8 on their own: reading the body as text would change them
+    const bytes = Uint8Array.from({ length: 600 }, (_, i) => (i * 37 + 200) % 256);
+    const url = (p) => `${server.baseUrl}${server.rootPath}${p}`;
+    const read = async (p) =>
+      new Uint8Array(
+        await (
+          await (await server.handleRequest(url(p), { ...AUTH, method: "GET" })).blob()
+        ).arrayBuffer(),
+      );
+
+    await server.handleRequest(url("/NoteBerg/m/plain.bin"), {
+      ...AUTH,
+      method: "PUT",
+      body: new Blob([bytes]),
+    });
+    expect(Array.from(await read("/NoteBerg/m/plain.bin"))).toEqual(Array.from(bytes));
+
+    const session = `${server.baseUrl}/remote.php/dav/uploads/testuser/s1`;
+    await server.handleRequest(session, { ...AUTH, method: "MKCOL" });
+    await server.handleRequest(`${session}/1`, {
+      ...AUTH,
+      method: "PUT",
+      body: new Blob([bytes.slice(0, 250)]),
+    });
+    await server.handleRequest(`${session}/2`, {
+      ...AUTH,
+      method: "PUT",
+      body: new Blob([bytes.slice(250)]),
+    });
+    await server.handleRequest(`${session}/.file`, {
+      ...AUTH,
+      method: "MOVE",
+      headers: { ...AUTH.headers, Destination: url("/NoteBerg/m/chunked.bin") },
+    });
+    expect(Array.from(await read("/NoteBerg/m/chunked.bin"))).toEqual(Array.from(bytes));
+  });
+
+  it("ends the href of every folder with a slash, as Nextcloud does", async () => {
+    const server = new MockWebDAVServer();
+    server.files.set("/NoteBerg/n", { isCollection: true, mtime: new Date() });
+    server.files.set("/NoteBerg/n/a.json", { content: "a", mtime: new Date(), etag: "e1" });
+    const response = await server.handleRequest(`${server.baseUrl}${server.rootPath}/NoteBerg/n`, {
+      ...AUTH,
+      method: "PROPFIND",
+      headers: { ...AUTH.headers, Depth: "1" },
+    });
+    const hrefs = [...(await response.text()).matchAll(/<d:href>([^<]*)<\/d:href>/g)].map(
+      (m) => m[1],
+    );
+    expect(hrefs[0].endsWith("/NoteBerg/n/")).toBe(true);
+    expect(hrefs[1].endsWith("/NoteBerg/n/a.json")).toBe(true);
+  });
+
+  it("stores the modification time a PUT asks for with X-OC-Mtime, and reports it as accepted", async () => {
+    const server = new MockWebDAVServer();
+    server.files.set("/NoteBerg/m", { isCollection: true, mtime: new Date() });
+    const seconds = Date.UTC(2020, 0, 2, 3, 4, 5) / 1000;
+    const response = await server.handleRequest(
+      `${server.baseUrl}${server.rootPath}/NoteBerg/m/a.json`,
+      {
+        ...AUTH,
+        method: "PUT",
+        headers: { ...AUTH.headers, "X-OC-Mtime": String(seconds) },
+        body: "x",
+      },
+    );
+    expect(response.headers.get("X-OC-MTime")).toBe("accepted");
+    expect(server.files.get("/NoteBerg/m/a.json").mtime.getTime()).toBe(seconds * 1000);
+  });
+
   describe("account: login name vs user ID (LDAP/AD, email login)", () => {
     const ldap = () =>
       new MockWebDAVServer({

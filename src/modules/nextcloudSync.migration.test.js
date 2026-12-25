@@ -7,6 +7,7 @@ import { fetch } from "@tauri-apps/plugin-http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MockWebDAVServer, wireMockServer } from "./__fixtures__/mockWebDAVServer.js";
 import { cleanupLegacyFiles, migrateToHierarchical, needsMigration } from "./nextcloudSync.js";
+import { resetNextcloudAuthForTests } from "./sync_providers/nextcloud/nextcloudAuth.js";
 
 // --- Mocks ---
 
@@ -57,6 +58,11 @@ vi.mock("./storage.js", async (importOriginal) => {
     ...actual,
     saveFile: vi.fn(() => Promise.resolve("file-id")),
     getFile: vi.fn(() => Promise.resolve(new Blob(["test"], { type: "text/plain" }))),
+    // The type and size of what getFile gives, as storage.js reads them without the content
+    getFileInfo: vi.fn(async (id) => {
+      const blob = await (await import("./storage.js")).getFile(id);
+      return blob ? { type: blob.type, size: blob.size } : null;
+    }),
     checkFileExists: vi.fn(() => Promise.resolve(false)),
     deleteFile: vi.fn(() => Promise.resolve()),
     permanentlyDeleteNote: vi.fn(),
@@ -82,6 +88,7 @@ describe("Nextcloud Sync Module", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSecureStorage.clear();
+    resetNextcloudAuthForTests();
     mockServer = new MockWebDAVServer();
     wireMockServer(fetch, mockServer);
 

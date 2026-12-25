@@ -8,8 +8,12 @@ with the Tauri runtime faked.
 just test-e2e          # or: npm run test:e2e
 npx playwright test --ui           # debug interactively
 npx playwright test -g "stroke"    # one test
-E2E_BROWSER=chromium npm run test:e2e   # use Playwright's own Chromium
+E2E_BROWSER=chromium npm run test:e2e   # use Playwright's own Chromium (the default on Linux)
 ```
+
+With `chromium`, the full Chromium build runs in headless mode, not Playwright's
+lighter headless shell: the shell has no camera (`camera.e2e.js` fails with
+`NotSupportedError`). `npx playwright install chromium` installs it.
 
 `playwright.config.js` builds into `dist-e2e/` and serves it with `vite preview`
 on port 3100 (not 3000, so a running `tauri dev` is unaffected). The build takes
@@ -49,6 +53,11 @@ unbundled modules per page load, which every test would pay for.
   comparison, so a missing or overridden CSS rule for a "selected" state fails
   (unit tests run without the app's CSS and cannot see this). Blurs and unhovers
   first, because focus rings otherwise mask a missing selected style.
+- `support/privacyScan.js` — `findMarker(page, marker)` searches everything the
+  browser keeps for the app (all IndexedDB databases, local/session storage, Cache
+  Storage, OPFS) for a marker, as text, UTF-16 or Base64; `storageInventory` and
+  `fieldNames` list what is kept. Used by `privacy.e2e.js`, see
+  [security_tests.md](../documentation/security_tests.md).
 - `support/app.js` — user-level helpers (`createQuickNote`, `drawStroke`,
   `restoreFromSettings`, ...) and black-box IndexedDB readers (`readNotes`, ...).
 - `*.e2e.js` — specs. (Not `*.test.js`: those belong to vitest.)

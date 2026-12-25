@@ -30,6 +30,10 @@ import { initFooter } from "./modules/footer.js";
 import { initRouter, navigateTo } from "./modules/router.js";
 import { initSafeArea } from "./modules/safeArea.js";
 import { getSetting, initStorage } from "./modules/storage.js";
+import {
+  nativeDiskFree,
+  requestPersistentStorage,
+} from "./modules/storage_health/storageHealth.js";
 import { initTheme } from "./modules/theme.js";
 import { getIcon } from "./utils/icons.js";
 import { initLogger } from "./utils/logger.js";
@@ -38,11 +42,30 @@ import { preventPagePinchZoom } from "./utils/pageZoomGuard.js";
 const IS_NEXTCLOUD = import.meta.env.VITE_PLATFORM === "nextcloud";
 
 // Platforms where the Rust MCP server (src-tauri/src/mcp.rs) is compiled in —
-// must be kept in lockstep with the #[cfg(target_os = "...")] gates on
-// mcp::start / mcp::mcp_respond in lib.rs. Widen both together, not just one.
-// (Windows-only today; add macOS/Linux here when their cfg gates are added.)
+// must be kept in lockstep with the #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+// gates on mcp::start / mcp::mcp_respond in lib.rs. Widen both together, not just one.
+// Excludes plain browser sessions, Android (whose userAgent also contains "Linux"), and iOS.
 function isMcpSupportedPlatform() {
-  return typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
+  if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+  if (window.__TAURI_INTERNALS__ === undefined && window.__TAURI__ === undefined) return false;
+  const ua = navigator.userAgent;
+  return !/android|iphone|ipad|ipod/i.test(ua) && /windows|linux|mac/i.test(ua);
+}
+
+function isAndroidPlatform() {
+  return typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
+}
+
+/** The cloud provider whose sign-in was started and not finished (the browser is open, or the app was killed), or null. */
+function pendingCloudSignIn() {
+  try {
+    for (const id of ["onedrive", "googledrive"]) {
+      if (localStorage.getItem(`${id}_pending`)) return id;
+    }
+  } catch {
+    // no storage: nothing pending
+  }
+  return null;
 }
 
 // Application state
@@ -74,6 +97,19 @@ async function init() {
   const loggerStart = performance.now();
   await initLogger();
   console.log(`Logger initialized in ${Math.round(performance.now() - loggerStart)}ms`);
+
+  // Native builds check AI endpoints client-side (endpointValidation.js): plain
+  // http to a non-loopback host is refused unless the user opted in. Load the
+  // stored choice before anything can make a request, so a recognition run in
+  // the first seconds of a session sees the session's real policy. The
+  // Nextcloud build needs no such setting — there the administrator's endpoint
+  // allowlist is the authority and the client defers to it by default.
+  if (!IS_NEXTCLOUD) {
+    const { setAllowInsecureHttp, ALLOW_INSECURE_HTTP_SETTING } = await import(
+      "./modules/recognition/endpointValidation.js"
+    );
+    setAllowInsecureHttp((await getSetting(ALLOW_INSECURE_HTTP_SETTING)) === true);
+  }
 
   // Card size moved from the settings store to localStorage (it must persist on
   // the NC build too, where setSetting is in-memory only). Carry the existing
@@ -126,6 +162,24 @@ async function init() {
     await migrateCredentials();
     console.log(`Credential migration took ${Math.round(performance.now() - migrateStart)}ms`);
 
+    // Which sync service this device uses (Nextcloud, OneDrive or Google Drive): applied before
+    // anything syncs. On Android a sign-in that the redirect interrupted (the system
+    // may kill the app while the browser is open) is finished here, without waiting.
+    const { initSyncProvider } = await import("./modules/sync_providers/syncProviderSetting.js");
+    await initSyncProvider();
+    const pendingSignIn = isAndroidPlatform() ? pendingCloudSignIn() : null;
+    if (pendingSignIn) {
+      (pendingSignIn === "googledrive"
+        ? import("./modules/sync_providers/googledrive/googleDriveService.js")
+        : import("./modules/sync_providers/onedrive/onedriveService.js")
+      )
+        .then(({ resumeSignInOnStart }) => resumeSignInOnStart())
+        .then((account) => {
+          if (account) window.dispatchEvent(new CustomEvent("nextcloud-auth-changed"));
+        })
+        .catch((error) => console.warn(`[${pendingSignIn}] Resuming the sign-in failed:`, error));
+    }
+
     // MCP bridge: only where the Rust side actually exists (see isMcpSupportedPlatform
     // above and documentation/mcp_design.md). This whole branch is already
     // unreachable in the Nextcloud build (IS_NEXTCLOUD guard above); this check
@@ -167,6 +221,38 @@ async function init() {
   initNoteCanvasComponent();
   initBreadcrumb();
   initFooter();
+
+  // Storage health (native only: the NC build keeps notes on the server, and in
+  // Firefox persist() would prompt). Ask the engine not to evict our data under
+  // disk pressure, and show the warning strip for failed writes / low space.
+  // Not awaited: neither may delay startup.
+  if (!IS_NEXTCLOUD) {
+    requestPersistentStorage();
+    import("./components/storageWarning.js")
+      .then(({ initStorageWarning }) => initStorageWarning({ diskFree: nativeDiskFree }))
+      .catch((err) => console.warn("Storage warning init failed:", err));
+  }
+
+  // Bring what is stored in line with the encryption setting (files stored before
+  // they were encrypted, an interrupted switch), then read the text of PDFs ahead of
+  // the first search. Background work, one after the other: both hold whole PDFs.
+  if (!IS_NEXTCLOUD) {
+    import("./modules/localEncryption.js")
+      .then(({ applyLocalEncryption }) => applyLocalEncryption())
+      .catch((err) => console.warn("Converting stored data failed:", err))
+      .then(() => import("./modules/search/pdfTextIndexer.js"))
+      .then(({ startPdfTextIndexer }) => startPdfTextIndexer())
+      .catch((err) => console.warn("PDF text indexer init failed:", err));
+  }
+
+  // Google Play rating (Android, Play installs only): learns the install source
+  // for the About button and counts days of use for the occasional request.
+  // Not awaited: must not delay startup.
+  if (!IS_NEXTCLOUD) {
+    import("./modules/appRating.js")
+      .then(({ initAppRating }) => initAppRating())
+      .catch((err) => console.warn("App rating init failed:", err));
+  }
 
   // Pick up recognition jobs left unfinished by a previous session, and keep
   // watching for the app returning to the foreground. Deliberately not awaited:

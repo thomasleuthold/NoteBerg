@@ -162,6 +162,23 @@ describe("PdfTextLayerManager", () => {
     expect(layerEl.style.height).toBe("1600px"); // 800 * 2
   });
 
+  it("follows a page whose item was replaced by a copy (a media save, a take-in)", async () => {
+    const pdfItem = { id: "p1", type: "pdf-page", fileId: "f1", pageIndex: 1 };
+    Object.assign(pdfItem, { x: 0, y: 100, width: 600, height: 800 });
+    mediaManager.getItems.mockReturnValue([pdfItem]);
+    manager.update({ top: 0, bottom: 600, left: 0, right: 800 }, 1.0, 0, 0, 0, 600);
+    vi.runAllTimers();
+    await flushPromises();
+    const layerEl = manager.activeLayers.get("p1").element;
+
+    // The list now holds a copy, and a page operation moved that copy
+    const copy = { ...pdfItem, y: 300 };
+    mediaManager.getItems.mockReturnValue([copy]);
+    manager.update({ top: 0, bottom: 600, left: 0, right: 800 }, 1.0, 0, 0, 0, 600);
+
+    expect(layerEl.style.top).toBe("300px");
+  });
+
   it("highlights search terms", async () => {
     const pdfItem = {
       id: "p1",

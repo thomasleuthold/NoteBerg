@@ -6,6 +6,7 @@
 import { APP_FULL_VERSION } from "../config.js";
 import { t } from "../i18n/index.js";
 import { classifyFailure } from "./recognition/failureReason.js";
+import { describeSyncProgress, getSyncProgress, onSyncProgress } from "./syncProgress.js";
 
 const IS_NEXTCLOUD = import.meta.env.VITE_PLATFORM === "nextcloud";
 
@@ -30,6 +31,28 @@ const STATE_ICONS = {
 };
 
 /**
+ * The footer bar follows the sync: it fills as items are done, and keeps sliding
+ * while the size of the work is not known yet (the server is being looked at).
+ * @param {ReturnType<typeof getSyncProgress>} progress
+ */
+export function showSyncProgress(progress) {
+  const syncStatus = document.querySelector(".sync-status");
+  const bar = syncStatus?.querySelector(".sync-progress");
+  if (!syncStatus || !bar) return;
+  const known = progress.active && progress.percent !== null && progress.total > 0;
+  if (known) {
+    bar.dataset.determinate = "";
+    bar.style.width = `${progress.percent}%`;
+  } else {
+    delete bar.dataset.determinate;
+    bar.style.width = "";
+  }
+  // The tooltip says what the bar means
+  const text = describeSyncProgress(progress, t);
+  if (text) syncStatus.title = text;
+}
+
+/**
  * Update sync status display (Tauri only)
  */
 export async function updateSyncStatus() {
@@ -50,7 +73,8 @@ export async function updateSyncStatus() {
   if (isSyncing) {
     syncStatus.dataset.status = "syncing";
     syncIndicator.textContent = "↻";
-    syncStatus.title = t("footer.syncing");
+    // The step the sync is at, if it has told (this runs after the first progress report)
+    syncStatus.title = describeSyncProgress(getSyncProgress(), t) || t("footer.syncing");
   } else if (authenticated) {
     if (!lastResult) {
       syncStatus.dataset.status = "idle";
@@ -82,12 +106,17 @@ export async function updateSyncStatus() {
   }
 }
 
-// Windows-only, matching main.js's isMcpSupportedPlatform — kept as its own
-// local check (same convention settingsMode.js already uses) rather than a
-// shared export, since it's one line and this module has no other reason to
-// import from main.js.
+// Desktop Tauri platforms (Windows, Linux, macOS), matching main.js's
+// isMcpSupportedPlatform — kept as its own local check (same convention
+// settingsMode.js already uses) rather than a shared export, since it's one
+// expression and this module has no other reason to import from main.js.
 const IS_MCP_SUPPORTED_PLATFORM =
-  !IS_NEXTCLOUD && typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
+  !IS_NEXTCLOUD &&
+  typeof window !== "undefined" &&
+  (window.__TAURI_INTERNALS__ !== undefined || window.__TAURI__ !== undefined) &&
+  typeof navigator !== "undefined" &&
+  !/android|iphone|ipad|ipod/i.test(navigator.userAgent) &&
+  /windows|linux|mac/i.test(navigator.userAgent);
 
 let mcpActivityTimeout = null;
 
@@ -363,6 +392,7 @@ export function initFooter() {
 
     // Register callback to update status when sync state changes
     import("./sync.js").then(({ onSyncStatusChange }) => {
+      onSyncProgress(showSyncProgress);
       onSyncStatusChange(() => updateSyncStatus());
     });
 
