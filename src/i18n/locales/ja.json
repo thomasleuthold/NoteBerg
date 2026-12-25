@@ -768,6 +768,8 @@
       "highlightTitle": "ハイライト {{num}}"
     },
     "penDialog": {
+      "scratchOutOn": "塗りつぶし消去：オン（ペンで筆跡の上を塗りつぶすと消去）",
+      "scratchOutOff": "塗りつぶし消去：オフ（塗りつぶしは筆跡として残ります）",
       "lineWidth": "線の太さ: ",
       "color": "色",
       "colorTitle": "色 {{num}}",

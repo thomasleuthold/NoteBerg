@@ -768,6 +768,8 @@
       "highlightTitle": "Highlight {{num}}"
     },
     "penDialog": {
+      "scratchOutOn": "Scratch-out eraser: on (scribble over ink with the pen to erase it)",
+      "scratchOutOff": "Scratch-out eraser: off (scribbles stay as ink)",
       "lineWidth": "Line Width: ",
       "color": "Color",
       "colorTitle": "Color {{num}}",

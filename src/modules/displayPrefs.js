@@ -17,6 +17,7 @@
 const CARD_SIZE_STORAGE_KEY = "card_size";
 const CARD_SIZES = ["small", "medium", "large"];
 const DEFAULT_CARD_SIZE = "medium";
+const SCRATCH_OUT_STORAGE_KEY = "scratch_out_eraser";
 
 /**
  * Overview note-card size.
@@ -40,6 +41,21 @@ export function setCardSize(size) {
 
 export function getAvailableCardSizes() {
   return [...CARD_SIZES];
+}
+
+/**
+ * Whether scribbling over ink with the pen erases it. On unless switched off.
+ * @returns {boolean}
+ */
+export function getScratchOutEnabled() {
+  return localStorage.getItem(SCRATCH_OUT_STORAGE_KEY) !== "false";
+}
+
+/**
+ * @param {boolean} enabled
+ */
+export function setScratchOutEnabled(enabled) {
+  localStorage.setItem(SCRATCH_OUT_STORAGE_KEY, String(enabled));
 }
 
 /**

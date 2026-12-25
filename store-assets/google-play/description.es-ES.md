@@ -13,72 +13,56 @@ NoteBerg: Notas a mano
 ## Descripción breve (máx. 80 caracteres)
 
 ```
-Notas manuscritas y PDF con lápiz - sin conexión, Nextcloud, Drive y OneDrive
+Cuaderno digital y anotar PDF con lápiz: sin conexión, privado, sin suscripción
 ```
 
 ## Descripción completa (máx. 4000 caracteres)
 
 ```
-NoteBerg es una app de notas a mano para tu lápiz óptico: escribe a mano, anota y edita PDF y coloca cuadros de texto en un mismo cuaderno - sin conexión primero, con sincronización opcional con Nextcloud, Google Drive o OneDrive. Código abierto, sin cuenta, sin anuncios.
+NoteBerg es un cuaderno digital y una app gratuita y de código abierto para tomar notas manuscritas, anotar PDF y escribir texto en tablets y teléfonos Android. Toma apuntes con naturalidad con tu lápiz óptico o S Pen, marca documentos PDF, graba notas de voz y organiza cuadernos para estudiar, clases, trabajo o reuniones — sin conexión primero, privado, sin anuncios y sin suscripción.
 
-NOTAS MANUSCRITAS CON TU LÁPIZ
-- Escribe con naturalidad con lápiz activo o S Pen (sensibilidad a la presión)
-- Bolígrafo y marcador personalizables; selección con lazo (mover, escalar, girar, copiar)
-- Detección automática del lápiz: el lápiz escribe, un dedo desplaza, dos dedos hacen zoom
-- Fondos rayados y cuadriculados; deshacer/rehacer sin límite
+NOTAS MANUSCRITAS Y BOCETOS CON TU LÁPIZ
+• Escritura natural como en papel con lápiz activo, stylus o S Pen y sensibilidad a la presión
+• Detección automática del lápiz y rechazo de palma: escribe o dibuja con el lápiz, desplaza con un dedo y haz zoom con dos
+• Bolígrafo, marcador/resaltador y borrador con colores personalizables
+• Herramienta lazo para seleccionar, mover, cambiar el tamaño, girar y copiar notas a mano o bocetos
+• Plantillas de papel rayado y cuadriculado; deshacer y rehacer sin límite
 
-ANOTACIÓN Y EDICIÓN DE PDF
-- Importa PDF y anótalos con bolígrafo, marcador y cuadros de texto
-- Edita páginas PDF: elimina páginas (tus notas quedan en una página en blanco), inserta páginas en blanco (A4/Carta, vertical/horizontal) o añade páginas de otro PDF - todo se puede deshacer
-- Exporta a PDF (A4/Carta, vertical/horizontal) con anotaciones vectoriales, casillas de tareas y texto seleccionable y buscable
+ANOTACIÓN, MARCADO Y EDITOR DE PDF
+• Importa PDF y anota apuntes, diapositivas de clase, documentos o formularios con lápiz, marcador y cuadros de texto
+• Editor de páginas PDF integrado: elimina páginas (tus notas a mano quedan en una página en blanco), inserta páginas en blanco (A4 o Carta, vertical u horizontal) o añade páginas de otro PDF — todo se puede deshacer
+• Exporta y comparte tus notas como PDF con anotaciones vectoriales, casillas de tareas y texto seleccionable y buscable
 
-SINCRONIZACIÓN FLEXIBLE - NEXTCLOUD, GOOGLE DRIVE O ONEDRIVE (OPCIONAL)
-- Nextcloud autoalojado por WebDAV, inicio seguro (Login Flow v2) y compartición opcional de cuadernos (vista previa)
-- Google Drive u OneDrive en la carpeta propia de NoteBerg, cifrada en opción en tu dispositivo con frase de contraseña antes de subir
-- Sin conexión primero; los cambios en varios dispositivos se fusionan automáticamente
-- Las mismas notas en Android, Windows, Linux y en la app NoteBerg para Nextcloud
+TEXTO ESCRITO, FORMATO ENRIQUECIDO Y TAREAS
+• Toca cualquier punto de la página o de un PDF para añadir cuadros de texto móviles que se alinean a las líneas o cuadrícula
+• Combina escritura a mano y texto escrito con formato enriquecido, tablas, fuentes, colores y listas de tareas
+• Marca notas manuscritas como tareas con estado, prioridad y fecha límite; filtra y ordena tareas en todos tus cuadernos
 
-CUADROS DE TEXTO, TEXTO ENRIQUECIDO Y TAREAS
-- Toca cualquier punto de la página (también en PDF) para añadir un cuadro de texto, moverlo, cambiar su ancho y alinearlo a líneas o cuadrícula
-- Texto enriquecido (formato, tablas, colores, tamaños) y casillas de tareas
-- Marca notas manuscritas como tareas (nombre, estado, prioridad, fecha límite); filtra y ordena tareas en todos tus cuadernos
+NOTAS DE VOZ Y ESCÁNER DE DOCUMENTOS
+• Graba audio y notas de voz directamente dentro de cualquier nota para clases o reuniones, con nivel uniforme
+• Escáner de documentos integrado: el modo Documento detecta los bordes en directo, endereza la perspectiva y suaviza sombras
+• Inserta fotos e imágenes desde la cámara o galería con «Ajustar a la página»
 
-ESCANEAR DOCUMENTOS Y FOTOS
-- Inserta fotos de cámara o galería, con «Ajustar a la página»
-- El modo Documento marca la página en directo, la endereza y suaviza sombras
-- El recorte en perspectiva detecta las esquinas automáticamente
+ORGANIZAR, BUSCAR Y ESCRITURA A TEXTO (OCR)
+• Organiza tus cuadernos digitales con miniaturas visuales y una papelera con restauración
+• Búsqueda de texto completo en títulos, texto escrito, PDF y escritura reconocida
+• Reconocimiento de escritura por IA opcional (escritura a mano a texto / OCR) con tu propio modelo de visión local (Ollama, LM Studio) o en la nube — desactivado por defecto, siempre manual, sin servicio integrado ni clave de API incluida
 
-GRABACIÓN DE AUDIO
-- Graba audio directamente en una nota, con nivel de grabación uniforme en cada dispositivo
-
-ORGANIZAR Y BUSCAR
-- Cuadernos con miniaturas; papelera con restauración
-- Búsqueda de texto completo en títulos, texto escrito, escritura reconocida y PDF
-
-RECONOCIMIENTO DE ESCRITURA (OPCIONAL)
-- Convierte escritura a mano en texto buscable con tu propio modelo de visión IA: local (LM Studio, Ollama) o API en la nube (compatible con OpenAI, Replicate)
-- Desactivado por defecto y manual - no se envía nada hasta que aceptas el destino
-- Sin servicio integrado ni clave de API incluida - usas la tuya
-
-PRIVACIDAD Y SEGURIDAD
-- Tus notas se quedan en tu dispositivo; sin servidores propios, cuentas ni rastreo
-- Contraseña maestra opcional (PBKDF2 + AES-256-GCM) que cifra notas, PDF, imágenes y grabaciones en tu dispositivo
-- Cifrado de extremo a extremo opcional con frase de contraseña para Google Drive y OneDrive
-- Credenciales de sincronización en Android Keystore, nunca en texto plano
-
-COPIA DE SEGURIDAD Y RESTAURACIÓN
-- Archivo .zip con cuadernos, notas, imágenes, PDF y audio, con contraseña opcional (AES-256)
-- Nunca sobrescribe en silencio: las copias sustituidas van a la papelera
+SIN CONEXIÓN PRIMERO, PRIVADO Y SINCRONIZACIÓN FLEXIBLE
+• Todas tus notas permanecen sin conexión en tu dispositivo — sin cuenta, sin rastreo, sin anuncios y sin suscripción
+• Sincronización opcional con Nextcloud autoalojado (WebDAV + Login Flow v2 y compartición de cuadernos en vista previa), Google Drive u OneDrive
+• Toma notas en Android, Windows, Linux y en la app web de Nextcloud con fusión automática de cambios
+• Cifrado local opcional (contraseña maestra, AES-256) y cifrado de extremo a extremo con frase de contraseña para la nube
+• Copia de seguridad .zip protegida con contraseña y restauración sin sobrescribir notas en silencio
 
 ADEMÁS
-- Modo oscuro; 9 idiomas (español, inglés, alemán, francés, italiano, japonés, coreano, portugués, chino)
+• Modo oscuro y modo claro
+• 9 idiomas: español, inglés, alemán, francés, italiano, japonés, coreano, portugués, chino
+• Código abierto (licencia MIT): https://github.com/thomasleuthold/NoteBerg
 
-CÓDIGO ABIERTO
-NoteBerg es de código abierto (licencia MIT): https://github.com/thomasleuthold/NoteBerg
-
-NoteBerg está en beta sin auditoría de seguridad formal - evita guardar datos muy sensibles. Comentarios e informes de errores bienvenidos en GitHub Issues.
+NoteBerg está en beta sin auditoría de seguridad formal — evita guardar datos muy sensibles. Comentarios e informes de errores bienvenidos en GitHub Issues.
 ```
 
 ## Palabras clave de esta ficha
 
-notas a mano, notas manuscritas, tomar notas, cuaderno, lápiz óptico, S Pen, anotar PDF, editar PDF, Nextcloud, Google Drive, OneDrive, cifrado, sin conexión, autoalojado, WebDAV, escanear documentos, reconocimiento de escritura, cuadros de texto, código abierto, privacidad.
+notas a mano, notas manuscritas, tomar notas, apuntes, cuaderno digital, tablet Android, lápiz óptico, stylus, S Pen, rechazo de palma, dibujar, bocetos, plantillas, anotar PDF, editor de PDF, estudiar, clases, trabajo, reuniones, notas de voz, escáner de documentos, escritura a texto, OCR, gratis, sin anuncios, sin suscripción, privado, sin conexión, cifrado, Nextcloud, Google Drive, OneDrive, autoalojado, WebDAV, código abierto.

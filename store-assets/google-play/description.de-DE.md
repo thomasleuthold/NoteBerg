@@ -12,72 +12,56 @@ NoteBerg: Handschrift-Notizen
 ## Kurzbeschreibung (max. 80 Zeichen)
 
 ```
-Handschrift-Notizen & PDF-Annotation mit Stift - offline, Nextcloud & Cloud
+Digitales Notizbuch & PDF bearbeiten mit Stift – offline, privat, ohne Abo
 ```
 
 ## Vollständige Beschreibung (max. 4000 Zeichen)
 
 ```
-NoteBerg ist eine Notizen-App für Handschrift mit Stift: von Hand schreiben, PDFs annotieren und bearbeiten sowie Textfelder platzieren in einem Notizbuch - offline zuerst, mit optionalem Sync über Nextcloud, Google Drive oder OneDrive. Open Source, ohne Konto, ohne Werbung.
+NoteBerg ist ein kostenloses, digitales Open-Source-Notizbuch und eine Notizen-App für handschriftliche Notizen, PDF-Annotation und getippten Text auf Android-Tablets und Smartphones. Mache dir natürlich Notizen mit deinem Stift oder S Pen, bearbeite PDFs, nimm Sprachnotizen auf und organisiere Notizbücher für Studium, Vorlesung, Schule, Arbeit oder Meetings – offline zuerst, privat, ohne Werbung und ohne Abo.
 
-HANDSCHRIFTLICHE NOTIZEN MIT DEINEM STIFT
-- Natürlich schreiben mit aktivem Stift oder S Pen (Druckempfindlichkeit)
-- Stift und Textmarker frei färbbar; Lasso-Auswahl zum Verschieben, Skalieren, Drehen und Kopieren
-- Automatische Stifterkennung: Stift schreibt, ein Finger verschiebt, zwei Finger zoomen
-- Linierte und karierte Seiten; unbegrenztes Rückgängig/Wiederholen
+HANDSCHRIFTLICHE NOTIZEN & SKIZZEN MIT DEINEM STIFT
+• Natürliches Schreiben wie auf Papier mit aktivem Stift, Eingabestift oder S Pen inkl. Druckempfindlichkeit
+• Automatische Stifterkennung und Handballenerkennung: Stift schreibt oder zeichnet, ein Finger verschiebt, zwei Finger zoomen
+• Stift, Textmarker und Radierer mit frei wählbaren Farben
+• Lasso-Werkzeug zum Auswählen, Verschieben, Skalieren, Drehen und Kopieren von Handschrift oder Skizzen
+• Linierte und karierte Papier-Vorlagen; unbegrenztes Rückgängig und Wiederholen
 
-PDF ANNOTIEREN & SEITEN BEARBEITEN
-- PDFs importieren und mit Stift, Textmarker und Textfeldern annotieren
-- Seiten bearbeiten: löschen (Notizen bleiben auf einer leeren Seite), leere Seiten (A4/Letter, Hoch-/Querformat) oder Seiten aus anderen PDFs einfügen - alles rückgängig machbar
-- PDF-Export (A4/Letter, Hoch-/Querformat) mit Vektor-Stiftannotationen, Aufgaben-Checkboxen und durchsuchbarem Text
+PDF ANNOTIEREN, MARKIEREN & PDF-EDITOR
+• PDFs importieren und Vorlesungsfolien, Dokumente oder Formulare mit Stift, Textmarker und Textfeldern annotieren
+• Integrierter PDF-Seiteneditor: Seiten löschen (deine handschriftlichen Notizen bleiben auf einer leeren Seite erhalten), leere Seiten (A4/Letter, Hoch- oder Querformat) einfügen oder Seiten aus anderen PDFs hinzufügen – alles rückgängig machbar
+• Notizen als PDF exportieren und teilen – mit Vektor-Stiftannotationen, Aufgaben-Checkboxen und durchsuchbarem, auswählbarem Text
 
-FLEXIBLER SYNC - NEXTCLOUD, GOOGLE DRIVE ODER ONEDRIVE (OPTIONAL)
-- Selbst gehosteter Nextcloud-Sync per WebDAV, sicherer Login Flow v2 und optionales Teilen von Notizbüchern (Vorschau)
-- Google Drive oder OneDrive im eigenen App-Ordner, optional vor dem Upload auf dem Gerät per Passphrase verschlüsselt
-- Offline zuerst; Änderungen auf mehreren Geräten werden automatisch zusammengeführt
-- Dieselben Notizen auf Android, Windows, Linux und in der Nextcloud-App
+GETIPPTER TEXT, FORMATIERUNG & AUFGABEN
+• Tippe überall auf der Seite oder auf einem PDF, um ein bewegliches Textfeld hinzuzufügen und an Linien oder Karos auszurichten
+• Kombiniere Handschrift und getippten Text mit Formatierungen, Tabellen, Schriftgrößen, Farben und To-do-Checklisten
+• Markiere handschriftliche Notizen als Aufgaben mit Status, Priorität und Fälligkeitsdatum und filtere sie über alle Notizbücher
 
-TEXTFELDER, FORMATIERTER TEXT & AUFGABEN
-- Tippe überall auf der Seite (auch auf PDFs) für ein Textfeld - verschieben, Breite ändern, an Linien/Karos ausrichten
-- Formatierter Text, Tabellen, Farben, Schriftgrößen und Aufgaben-Checkboxen
-- Handschrift als Aufgabe markieren (Name, Status, Priorität, Fälligkeitsdatum); Aufgaben über alle Notizbücher filtern und sortieren
+SPRACHNOTIZEN & DOKUMENTENSCANNER
+• Nimm Audio und Sprachnotizen direkt in jeder Notiz für Unterricht, Vorlesung oder Meetings auf – mit gleichmäßigem Aufnahmepegel
+• Eingebauter Dokumentenscanner: Der Dokument-Modus erkennt Seitenränder live, richtet die Perspektive gerade und gleicht Schatten aus
+• Fotos und Bilder aus Kamera oder Galerie einfügen, inkl. „An Seite anpassen“
 
-DOKUMENTE SCANNEN & FOTOS
-- Fotos aus Kamera oder Galerie einfügen, inkl. „An Seite anpassen“
-- Dokument-Modus umrandet die Seite live, richtet sie gerade und gleicht Schatten aus
-- Perspektiv-Zuschnitt findet Seitenecken automatisch
+ORGANISIEREN, SUCHEN & HANDSCHRIFT ZU TEXT (OCR)
+• Organisiere deine digitalen Notizbücher mit Vorschaubildern und einem Papierkorb zur Wiederherstellung
+• Volltextsuche über Notiztitel, getippten Text, PDFs und erkannte Handschrift
+• Optionale KI-Handschrifterkennung (Handschrift-zu-Text / OCR) mit deinem eigenen lokalen (Ollama, LM Studio) oder Cloud-Bildmodell – standardmäßig aus, immer manuell gestartet, kein eingebauter Dienst und kein API-Schlüssel enthalten
 
-AUDIOAUFNAHME
-- Audio direkt in eine Notiz aufnehmen, mit einheitlichem Aufnahmepegel auf jedem Gerät
-
-ORGANISIEREN UND SUCHEN
-- Notizbücher mit Vorschaubildern; Papierkorb mit Wiederherstellung
-- Volltextsuche über Notiztitel, getippten Text, erkannte Handschrift und PDFs
-
-HANDSCHRIFTERKENNUNG (OPTIONAL)
-- Handschrift in durchsuchbaren Text umwandeln mit eigenem KI-Bildmodell: lokal (LM Studio, Ollama) oder Cloud-API (OpenAI-kompatibel, Replicate)
-- Standardmäßig aus und manuell gestartet - nichts wird gesendet, bevor du zustimmst
-- Kein eingebauter Dienst und kein API-Schlüssel enthalten - du nutzt deinen eigenen
-
-DATENSCHUTZ & SICHERHEIT
-- Deine Notizen bleiben auf deinem Gerät; keine Server, keine Konten, kein Tracking
-- Optionales Master-Passwort (PBKDF2 + AES-256-GCM) verschlüsselt Notizinhalte inkl. PDFs, Bildern und Aufnahmen auf dem Gerät
-- Optionale Ende-zu-Ende-Verschlüsselung per Passphrase für Google Drive und OneDrive
-- Sync-Zugangsdaten im Android Keystore, nie im Klartext
-
-SICHERN & WIEDERHERSTELLEN
-- Alle Notizbücher, Notizen, Bilder, PDFs und Aufnahmen als .zip sichern, optional passwortgeschützt (AES-256)
-- Kein stilles Überschreiben - ersetzte Kopien landen im Papierkorb
+OFFLINE ZUERST, PRIVAT & FLEXIBLER SYNC
+• Alle Notizen bleiben offline auf deinem Gerät – ohne Konto, ohne Tracking, ohne Werbung und ohne Abo
+• Optionaler Sync über selbst gehostetes Nextcloud (WebDAV + Login Flow v2 sowie optionales Teilen von Notizbüchern als Vorschau), Google Drive oder OneDrive
+• Nutze dieselben Notizen nahtlos auf Android, Windows, Linux und in der Nextcloud-Web-App mit automatischem Zusammenführen
+• Optionale lokale Verschlüsselung (Master-Passwort, AES-256) sowie Ende-zu-Ende-Verschlüsselung per Passphrase für den Cloud-Sync
+• Passwortgeschütztes .zip-Backup und Wiederherstellung ohne stilles Überschreiben bestehender Notizen
 
 MEHR
-- Dunkelmodus; 9 Sprachen (Deutsch, Englisch, Spanisch, Französisch, Italienisch, Japanisch, Koreanisch, Portugiesisch, Chinesisch)
+• Dunkelmodus und Hellmodus
+• 9 Sprachen: Deutsch, Englisch, Spanisch, Französisch, Italienisch, Japanisch, Koreanisch, Portugiesisch, Chinesisch
+• Open Source (MIT-Lizenz): https://github.com/thomasleuthold/NoteBerg
 
-OPEN SOURCE
-NoteBerg ist Open Source (MIT-Lizenz): https://github.com/thomasleuthold/NoteBerg
-
-NoteBerg ist in der Beta-Phase ohne formelles Sicherheitsaudit - bitte keine hochsensiblen Daten speichern. Feedback und Fehlerberichte sind über GitHub Issues willkommen.
+NoteBerg befindet sich in der Beta-Phase ohne formelles Sicherheitsaudit – bitte speichere keine hochsensiblen Daten. Feedback und Fehlerberichte sind über GitHub Issues willkommen.
 ```
 
 ## Schlüsselwörter in diesem Eintrag
 
-Handschrift, handschriftliche Notizen, Notizen App, Notizbuch, Stift, S Pen, PDF annotieren, PDF bearbeiten, Nextcloud, Google Drive, OneDrive, verschlüsselt, offline, selbst gehostet, WebDAV, Dokumente scannen, Handschrifterkennung, Textfelder, Open Source, Datenschutz.
+handschriftliche Notizen, Handschrift, Notizen-App, Notizen machen, digitales Notizbuch, Android-Tablet, Stift, Eingabestift, S Pen, Handballenerkennung, skizzieren, Papier-Vorlagen, PDF annotieren, PDF markieren, PDF-Editor, PDF bearbeiten, Studium, Vorlesung, Arbeit, Meetings, Sprachnotizen, Dokumentenscanner, Handschrifterkennung, Handschrift zu Text, OCR, kostenlos, ohne Abo, ohne Werbung, privat, offline, verschlüsselt, Nextcloud, Google Drive, OneDrive, selbst gehostet, WebDAV, Open Source.

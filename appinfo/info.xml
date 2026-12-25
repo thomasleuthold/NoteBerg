@@ -64,8 +64,8 @@
 - Linux: .deb, .rpm and AppImage from GitHub Releases: https://github.com/thomasleuthold/NoteBerg/releases]]></description>
 	<screenshot>https://raw.githubusercontent.com/thomasleuthold/NoteBerg/main/documentation/screenshots/main1.png</screenshot>
 	<screenshot>https://raw.githubusercontent.com/thomasleuthold/NoteBerg/main/documentation/screenshots/main2.png</screenshot>
-	<version>0.5.45-beta.1</version>
-	<release-date>2026-12-20</release-date>
+	<version>0.5.45</version>
+	<release-date>2026-12-25</release-date>
 	<licence>MIT</licence>
 	<author mail="noteberg@posteo.org">Thomas Leuthold</author>
 	<namespace>NoteBerg</namespace>

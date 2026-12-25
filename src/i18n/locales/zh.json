@@ -768,6 +768,8 @@
       "highlightTitle": "高亮 {{num}}"
     },
     "penDialog": {
+      "scratchOutOn": "涂抹擦除：开（用笔在笔迹上来回涂抹即可擦除）",
+      "scratchOutOff": "涂抹擦除：关（涂抹会保留为笔迹）",
       "lineWidth": "线宽：",
       "color": "颜色",
       "colorTitle": "颜色 {{num}}",

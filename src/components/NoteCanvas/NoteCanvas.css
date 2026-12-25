@@ -460,7 +460,8 @@
   border-left: none;
   border-top: none;
   z-index: 100;
-  overflow: hidden;
+  overflow: hidden auto; /* height limited in NoteToolbar._fitPenDialog */
+  scrollbar-width: none;
 }
 
 .note-canvas-toolbar__pen-dialog--expanded {
@@ -481,6 +482,7 @@
   align-items: center;
   width: calc(var(--toolbar-btn-size) + 10px);
   box-sizing: border-box;
+  min-height: max-content; /* background covers the whole column when it scrolls */
 }
 
 .note-canvas-toolbar__preset-row {
@@ -733,7 +735,8 @@
   box-sizing: border-box;
 }
 
-:is(body, #app) .note-canvas-toolbar__eraser-mode-btn {
+:is(body, #app) .note-canvas-toolbar__eraser-mode-btn,
+:is(body, #app) .note-canvas-toolbar__scratch-out-btn {
   width: var(--toolbar-btn-size);
   height: var(--toolbar-btn-size);
   border-radius: 6px;
@@ -751,17 +754,20 @@
   flex-shrink: 0;
 }
 
-.note-canvas-toolbar__eraser-mode-btn svg {
+.note-canvas-toolbar__eraser-mode-btn svg,
+.note-canvas-toolbar__scratch-out-btn svg {
   width: var(--toolbar-icon-size);
   height: var(--toolbar-icon-size);
 }
 
-.note-canvas-toolbar__eraser-mode-btn:hover {
+.note-canvas-toolbar__eraser-mode-btn:hover,
+.note-canvas-toolbar__scratch-out-btn:hover {
   background-color: var(--bg-secondary);
   color: var(--text-primary);
 }
 
-:is(body, #app) .note-canvas-toolbar__eraser-mode-btn--active {
+:is(body, #app) .note-canvas-toolbar__eraser-mode-btn--active,
+:is(body, #app) .note-canvas-toolbar__scratch-out-btn--active {
   background-color: var(--bg-tertiary);
   color: var(--text-primary);
   border-color: var(--color-primary, #3b82f6);
@@ -773,6 +779,12 @@
   background: var(--border-primary);
   margin: 2px 0;
   flex-shrink: 0;
+}
+
+/* Scratch-out toggle in the pen dialog: no effect while a marker is selected */
+:is(body, #app) .note-canvas-toolbar__scratch-out-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 /* Eraser size flyout — positioned to the right of the eraser dialog column */

@@ -39,6 +39,7 @@ import { fallbackPageSizePt, formatSizePt } from "./pageGeometry.js";
 import {
   addStrokeAnnotationsOnPage,
   buildPageContentMatrix,
+  buildStrokePaths,
   getDisplayedPageGeometry,
   hexToRgb,
   resolveStrokeStyle,
@@ -349,76 +350,15 @@ async function drawTextSliceOnPage(
 }
 
 /**
- * Build an SVG path string from a stroke using quadratic bezier curves,
- * in SVG coordinate space (origin top-left, Y increases downward).
+ * Format one path of a stroke (see buildStrokePaths) as an SVG path string.
  *
- * pdf-lib's drawSvgPath internally applies scale(1, -1) to flip Y into PDF
- * space, so we must NOT pre-flip Y here — just translate and scale relative
- * to the page's top-left corner.
- *
- * @param {Object} stroke
- * @param {number} offsetX - content X of the page's left edge
- * @param {number} offsetY - content Y of the page's top edge
- * @param {number} scaleX - content px → PDF pt scale for X
- * @param {number} scaleY - content px → PDF pt scale for Y
- * @returns {string} SVG path string, or empty string if not enough points
+ * @param {{start: {x,y}, segments: Array<{cp1: {x,y}, cp2: {x,y}, end: {x,y}}>}} path
+ * @returns {string}
  */
-function buildSvgPath(stroke, offsetX, offsetY, scaleX, scaleY) {
-  const xs = stroke.x;
-  const ys = stroke.y;
-  const count = xs.length;
-  if (count < 2) return "";
-
-  // Transform content-space point to page-local SVG space (top-left origin, Y down)
-  const tx = (cx) => (cx - offsetX) * scaleX;
-  const ty = (cy) => (cy - offsetY) * scaleY;
-
-  const parts = [];
-  parts.push(`M ${tx(xs[0]).toFixed(3)} ${ty(ys[0]).toFixed(3)}`);
-
-  if (count === 2) {
-    parts.push(`L ${tx(xs[1]).toFixed(3)} ${ty(ys[1]).toFixed(3)}`);
-  } else {
-    // Use cubic beziers (C) elevated from quadratic (Q) for better cross-renderer compatibility.
-    // Chained Q segments cause visible gaps in LibreOffice due to per-segment cap rendering.
-    // Elevation formula: CP1 = P0 + 2/3*(Qcp - P0), CP2 = Pend + 2/3*(Qcp - Pend)
-    let p0x = tx(xs[0]);
-    let p0y = ty(ys[0]);
-
-    for (let i = 1; i < count - 1; i++) {
-      const qcpx = tx(xs[i]);
-      const qcpy = ty(ys[i]);
-      const endx = (tx(xs[i]) + tx(xs[i + 1])) / 2;
-      const endy = (ty(ys[i]) + ty(ys[i + 1])) / 2;
-
-      const cp1x = p0x + (2 / 3) * (qcpx - p0x);
-      const cp1y = p0y + (2 / 3) * (qcpy - p0y);
-      const cp2x = endx + (2 / 3) * (qcpx - endx);
-      const cp2y = endy + (2 / 3) * (qcpy - endy);
-
-      parts.push(
-        `C ${cp1x.toFixed(3)} ${cp1y.toFixed(3)} ${cp2x.toFixed(3)} ${cp2y.toFixed(3)} ${endx.toFixed(3)} ${endy.toFixed(3)}`,
-      );
-      p0x = endx;
-      p0y = endy;
-    }
-
-    // Final segment: from last midpoint to the actual last point
-    const li = count - 1;
-    const qcpx = tx(xs[li - 1]);
-    const qcpy = ty(ys[li - 1]);
-    const endx = tx(xs[li]);
-    const endy = ty(ys[li]);
-    const cp1x = p0x + (2 / 3) * (qcpx - p0x);
-    const cp1y = p0y + (2 / 3) * (qcpy - p0y);
-    const cp2x = endx + (2 / 3) * (qcpx - endx);
-    const cp2y = endy + (2 / 3) * (qcpy - endy);
-    parts.push(
-      `C ${cp1x.toFixed(3)} ${cp1y.toFixed(3)} ${cp2x.toFixed(3)} ${cp2y.toFixed(3)} ${endx.toFixed(3)} ${endy.toFixed(3)}`,
-    );
-  }
-
-  return parts.join(" ");
+function toSvgPath({ start, segments }) {
+  const point = (p) => `${p.x.toFixed(3)} ${p.y.toFixed(3)}`;
+  const curves = segments.map((s) => `C ${point(s.cp1)} ${point(s.cp2)} ${point(s.end)}`);
+  return [`M ${point(start)}`, ...curves].join(" ");
 }
 
 /**
@@ -510,6 +450,8 @@ function drawStrokesOnPage(
   const scaleY = pdfPageH / contentPageH;
 
   const pageBottom = contentPageY + contentPageH;
+  // Page-local SVG space: origin top-left, Y down
+  const toSvg = (cx, cy) => ({ x: (cx - contentPageX) * scaleX, y: (cy - contentPageY) * scaleY });
 
   for (const stroke of strokes) {
     if (!stroke.x || stroke.x.length < 2) continue;
@@ -519,24 +461,22 @@ function drawStrokesOnPage(
     const {
       color: { r, g, b },
       opacity,
-      lineWidth,
     } = resolveStrokeStyle(stroke, scaleX, scaleY);
 
-    const svgPath = buildSvgPath(stroke, contentPageX, contentPageY, scaleX, scaleY);
-    if (!svgPath) continue;
-
-    // x=0, y=pdfPageH positions the SVG origin at the page's top-left corner.
-    // pdf-lib's drawSvgPath applies scale(1,-1) internally, so SVG Y-down
-    // coordinates correctly map to PDF Y-up space.
-    pdfPage.drawSvgPath(svgPath, {
-      x: 0,
-      y: pdfPageH,
-      borderColor: rgb(r, g, b),
-      borderWidth: lineWidth,
-      borderOpacity: opacity,
-      borderLineCap: LineCapStyle.Round,
-      color: undefined,
-    });
+    for (const path of buildStrokePaths(stroke, Math.min(scaleX, scaleY), toSvg)) {
+      // x=0, y=pdfPageH positions the SVG origin at the page's top-left corner.
+      // pdf-lib's drawSvgPath applies scale(1,-1) internally, so SVG Y-down
+      // coordinates correctly map to PDF Y-up space.
+      pdfPage.drawSvgPath(toSvgPath(path), {
+        x: 0,
+        y: pdfPageH,
+        borderColor: rgb(r, g, b),
+        borderWidth: path.lineWidth,
+        borderOpacity: opacity,
+        borderLineCap: LineCapStyle.Round,
+        color: undefined,
+      });
+    }
   }
 }
 

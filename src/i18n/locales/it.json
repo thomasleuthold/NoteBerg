@@ -768,6 +768,8 @@
       "highlightTitle": "Evidenziazione {{num}}"
     },
     "penDialog": {
+      "scratchOutOn": "Cancella scarabocchiando: attivo (scarabocchia sull'inchiostro con la penna per cancellarlo)",
+      "scratchOutOff": "Cancella scarabocchiando: disattivato (gli scarabocchi restano come inchiostro)",
       "lineWidth": "Spessore linea: ",
       "color": "Colore",
       "colorTitle": "Colore {{num}}",

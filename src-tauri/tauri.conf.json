@@ -48,11 +48,12 @@
       "wix": {
         "bannerPath": "icons/msi2.bmp",
         "dialogImagePath": "icons/msi1.bmp",
-        "version": "0.5.45.23"
+        "version": "0.5.45.26"
       }
     },
     "android": {
-      "versionCode": 545023
+      "minSdkVersion": 26,
+      "versionCode": 545026
     }
   },
   "plugins": {

@@ -768,6 +768,8 @@
       "highlightTitle": "Hervorhebung {{num}}"
     },
     "penDialog": {
+      "scratchOutOn": "Durchstreich-Radierer: ein (mit dem Stift über Tinte kritzeln, um sie zu löschen)",
+      "scratchOutOff": "Durchstreich-Radierer: aus (Gekritzel bleibt als Tinte stehen)",
       "lineWidth": "Linienstärke: ",
       "color": "Farbe",
       "colorTitle": "Farbe {{num}}",

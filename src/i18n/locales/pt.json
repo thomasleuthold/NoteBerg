@@ -768,6 +768,8 @@
       "highlightTitle": "Destaque {{num}}"
     },
     "penDialog": {
+      "scratchOutOn": "Apagar rabiscando: ativado (rabisque sobre a tinta com a caneta para apagá-la)",
+      "scratchOutOff": "Apagar rabiscando: desativado (os rabiscos permanecem como tinta)",
       "lineWidth": "Espessura da linha: ",
       "color": "Cor",
       "colorTitle": "Cor {{num}}",

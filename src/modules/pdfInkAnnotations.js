@@ -21,62 +21,78 @@
  */
 
 import { PDFName, PDFString } from "pdf-lib";
-import { getMarkerPalette, getThemePalette, MARKER_ALPHA } from "../utils/noteRenderer.js";
+import {
+  getMarkerPalette,
+  getStrokeWidthRuns,
+  getThemePalette,
+  MARKER_ALPHA,
+} from "../utils/noteRenderer.js";
 
 /** Author shown in viewer annotation sidebars. */
 const ANNOT_AUTHOR = "NoteBerg";
+
+/** Width in content px of a stroke that has none. */
+const DEFAULT_STROKE_WIDTH = 2;
 
 /** `/F` annotation flag bit 3 (value 4) = Print. Without it, ink is screen-only. */
 const ANNOT_FLAG_PRINT = 4;
 
 /**
- * Convert a stroke's points into cubic bezier segments in a caller-defined
- * coordinate space.
+ * Convert a stroke's points into cubic bezier segments in content space.
  *
- * This is the same midpoint-quadratic scheme used by buildSvgPath() in
- * pdfExport.js, elevated to cubics, but returns structured segments rather than
- * a formatted string so the caller can emit either SVG or PDF operators.
+ * This is the same midpoint-quadratic scheme the canvas uses (traceCurves() in
+ * noteRenderer.js), elevated to cubics: PDF has no quadratic operator, and
+ * chained SVG Q segments show gaps in LibreOffice. Segment i-1 is the canvas's
+ * curve i.
  *
- * @param {Object} stroke - stroke with x[]/y[] in content space
- * @param {(cx: number) => number} tx - content X → target space X
- * @param {(cy: number) => number} ty - content Y → target space Y
- * @returns {{ start: {x: number, y: number}, segments: Array<{cp1: {x,y}, cp2: {x,y}, end: {x,y}}> }|null}
+ * @param {Object} stroke - stroke with x[]/y[] in content space, two points or more
+ * @returns {{ start: {x: number, y: number}, segments: Array<{cp1: {x,y}, cp2: {x,y}, end: {x,y}}> }}
  */
-function buildBezierSegments(stroke, tx, ty) {
-  const xs = stroke.x;
-  const ys = stroke.y;
-  const count = xs?.length ?? 0;
-  if (count < 2) return null;
-
-  const start = { x: tx(xs[0]), y: ty(ys[0]) };
+function buildBezierSegments({ x, y }) {
+  const last = x.length - 1;
+  const start = { x: x[0], y: y[0] };
   const segments = [];
 
-  if (count === 2) {
-    // A straight line expressed as a degenerate cubic, so downstream emitters
-    // only ever have to handle one segment shape.
-    const end = { x: tx(xs[1]), y: ty(ys[1]) };
-    segments.push({ cp1: { ...start }, cp2: { ...end }, end });
-    return { start, segments };
-  }
-
-  let p0 = { ...start };
-  for (let i = 1; i < count - 1; i++) {
-    const qcp = { x: tx(xs[i]), y: ty(ys[i]) };
-    const end = {
-      x: (tx(xs[i]) + tx(xs[i + 1])) / 2,
-      y: (ty(ys[i]) + ty(ys[i + 1])) / 2,
-    };
-    segments.push(elevateQuadratic(p0, qcp, end));
+  let p0 = start;
+  for (let i = 1; i < last; i++) {
+    const end = { x: (x[i] + x[i + 1]) / 2, y: (y[i] + y[i + 1]) / 2 };
+    segments.push(elevateQuadratic(p0, { x: x[i], y: y[i] }, end));
     p0 = end;
   }
 
   // Final segment: last midpoint → the actual last point
-  const li = count - 1;
-  const qcp = { x: tx(xs[li - 1]), y: ty(ys[li - 1]) };
-  const end = { x: tx(xs[li]), y: ty(ys[li]) };
-  segments.push(elevateQuadratic(p0, qcp, end));
+  const qcp = { x: x[last - 1], y: y[last - 1] };
+  segments.push(elevateQuadratic(p0, qcp, { x: x[last], y: y[last] }));
 
   return { start, segments };
+}
+
+/**
+ * Build the paths that make up a stroke, one per run of equal width, so pen
+ * pressure looks as it does on the canvas. Shared by both emitters.
+ *
+ * The content → PDF mapping is affine, so mapping the control points is
+ * equivalent to mapping the curve.
+ *
+ * @param {Object} stroke - stroke in content space, two points or more
+ * @param {number} scale - content px → PDF pt, for the line widths
+ * @param {(cx: number, cy: number) => {x: number, y: number}} toTarget - maps a
+ *   content point into the emitter's coordinate space
+ * @returns {Array<{lineWidth: number, start: {x,y}, segments: Array<{cp1: {x,y}, cp2: {x,y}, end: {x,y}}>}>}
+ */
+export function buildStrokePaths(stroke, scale, toTarget) {
+  const { start, segments } = buildBezierSegments(stroke);
+  const map = (p) => toTarget(p.x, p.y);
+
+  return getStrokeWidthRuns(stroke, stroke.width ?? DEFAULT_STROKE_WIDTH).map(
+    ({ width, from, to }) => ({
+      lineWidth: width * scale,
+      start: map(from === 1 ? start : segments[from - 2].end),
+      segments: segments
+        .slice(from - 1, to)
+        .map(({ cp1, cp2, end }) => ({ cp1: map(cp1), cp2: map(cp2), end: map(end) })),
+    }),
+  );
 }
 
 /**
@@ -118,11 +134,6 @@ function round(n) {
   return Math.round(n * 1000) / 1000;
 }
 
-/** Coordinate passthrough, used when curve building happens before mapping. */
-function identity(v) {
-  return v;
-}
-
 /**
  * Parse a hex color string ("#rrggbb") to normalised components.
  * @param {string} hex
@@ -138,7 +149,8 @@ export function hexToRgb(hex) {
 }
 
 /**
- * Resolve a stroke's colour, opacity and line width for PDF output.
+ * Resolve a stroke's colour, opacity and nominal line width for PDF output.
+ * The widths actually drawn follow the pen pressure: see buildStrokePaths().
  *
  * Shared by both emitters on purpose: the annotation path and the
  * content-stream path must render the same stroke identically, so any drift
@@ -164,7 +176,7 @@ export function resolveStrokeStyle(stroke, scaleX, scaleY) {
   const hexColor = palette[colorIndex] ?? "#000000";
   // `?? 2` rather than `|| 2` so an explicit width of 0 stays hairline-thin
   // instead of silently becoming the default width.
-  const width = stroke.width ?? 2;
+  const width = stroke.width ?? DEFAULT_STROKE_WIDTH;
 
   return {
     isMarker,
@@ -200,13 +212,12 @@ export function strokeOverlapsPage(stroke, contentPageY, pageBottom) {
  * needed. Line width, cap and join are baked in so the appearance matches the
  * on-canvas rendering regardless of viewer defaults.
  *
- * @param {{start: Object, segments: Array}} path
+ * @param {ReturnType<typeof buildStrokePaths>} paths
  * @param {{r: number, g: number, b: number}} color
- * @param {number} lineWidth
  * @param {number} opacity - constant alpha; applied via the GS0 ExtGState
  * @returns {string} content stream operators
  */
-function buildAppearanceOperators(path, color, lineWidth, opacity) {
+function buildAppearanceOperators(paths, color, opacity) {
   const ops = [];
   // Select the ExtGState declared in the form's /Resources so marker strokes
   // render translucent. /CA on the annotation dict alone does not affect an
@@ -215,54 +226,51 @@ function buildAppearanceOperators(path, color, lineWidth, opacity) {
   // Round cap (1) and round join (1) — matches LineCapStyle.Round used by the
   // content-stream path, and keeps chained segments gap-free.
   ops.push(`${round(color.r)} ${round(color.g)} ${round(color.b)} RG`);
-  ops.push(`${round(lineWidth)} w`);
   ops.push("1 J");
   ops.push("1 j");
-  ops.push(`${round(path.start.x)} ${round(path.start.y)} m`);
-  for (const seg of path.segments) {
-    ops.push(
-      `${round(seg.cp1.x)} ${round(seg.cp1.y)} ${round(seg.cp2.x)} ${round(seg.cp2.y)} ` +
-        `${round(seg.end.x)} ${round(seg.end.y)} c`,
-    );
+  for (const { lineWidth, start, segments } of paths) {
+    ops.push(`${round(lineWidth)} w`);
+    ops.push(`${round(start.x)} ${round(start.y)} m`);
+    for (const { cp1, cp2, end } of segments) {
+      ops.push(
+        `${round(cp1.x)} ${round(cp1.y)} ${round(cp2.x)} ${round(cp2.y)} ` +
+          `${round(end.x)} ${round(end.y)} c`,
+      );
+    }
+    ops.push("S");
   }
-  ops.push("S");
   return ops.join("\n");
 }
 
 /**
- * Bounding box of a bezier path, padded by half the line width plus a small
+ * Bounding box of a stroke's paths, padded by half their line width plus a small
  * margin so round caps are never clipped by /Rect or /BBox.
  *
  * Control points are included rather than solving for true curve extrema: a
  * cubic is contained within its control polygon's hull, so this is a safe
  * over-estimate. An over-large box is harmless; a tight one risks clipping.
  */
-function computeBounds(path, lineWidth) {
-  let minX = path.start.x;
-  let maxX = path.start.x;
-  let minY = path.start.y;
-  let maxY = path.start.y;
+function computeBounds(paths) {
+  const bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
 
-  const visit = (p) => {
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
-  };
+  for (const { lineWidth, start, segments } of paths) {
+    const pad = lineWidth / 2 + 1;
+    const visit = (p) => {
+      bounds.minX = Math.min(bounds.minX, p.x - pad);
+      bounds.minY = Math.min(bounds.minY, p.y - pad);
+      bounds.maxX = Math.max(bounds.maxX, p.x + pad);
+      bounds.maxY = Math.max(bounds.maxY, p.y + pad);
+    };
 
-  for (const seg of path.segments) {
-    visit(seg.cp1);
-    visit(seg.cp2);
-    visit(seg.end);
+    visit(start);
+    for (const seg of segments) {
+      visit(seg.cp1);
+      visit(seg.cp2);
+      visit(seg.end);
+    }
   }
 
-  const pad = lineWidth / 2 + 1;
-  return {
-    minX: minX - pad,
-    minY: minY - pad,
-    maxX: maxX + pad,
-    maxY: maxY + pad,
-  };
+  return bounds;
 }
 
 /**
@@ -367,31 +375,15 @@ function makePointTransform({
  * @param {number} opts.dispH - displayed page height in pts
  * @param {number} opts.rotation - page /Rotate in degrees
  * @param {Date} [opts.modified] - timestamp recorded on the annotation
- * @returns {boolean} true if an annotation was added
  */
 function addInkAnnotation(pdfDoc, pdfPage, stroke, opts) {
   const { scaleX, scaleY, modified } = opts;
 
   const toPdf = makePointTransform(opts);
-  // Build the curve in raw content space, then map every point. The content →
-  // PDF mapping is affine (scale, flip, and rotation by a multiple of 90°), so
-  // transforming the control points is equivalent to transforming the curve.
-  const rawPath = buildBezierSegments(stroke, identity, identity);
-  if (!rawPath) return false;
-
-  const mapPoint = (p) => toPdf(p.x, p.y);
-  const path = {
-    start: mapPoint(rawPath.start),
-    segments: rawPath.segments.map((seg) => ({
-      cp1: mapPoint(seg.cp1),
-      cp2: mapPoint(seg.cp2),
-      end: mapPoint(seg.end),
-    })),
-  };
-
+  const paths = buildStrokePaths(stroke, Math.min(scaleX, scaleY), toPdf);
   const { isMarker, color, opacity, lineWidth } = resolveStrokeStyle(stroke, scaleX, scaleY);
 
-  const bounds = computeBounds(path, lineWidth);
+  const bounds = computeBounds(paths);
   const rect = [round(bounds.minX), round(bounds.minY), round(bounds.maxX), round(bounds.maxY)];
 
   const { context } = pdfDoc;
@@ -402,7 +394,7 @@ function addInkAnnotation(pdfDoc, pdfPage, stroke, opts) {
   // Built with context.stream() rather than context.formXObject(): the latter
   // expects an array of pdf-lib PDFOperator instances, whereas we emit the
   // operator source directly.
-  const apStream = context.stream(buildAppearanceOperators(path, color, lineWidth, opacity), {
+  const apStream = context.stream(buildAppearanceOperators(paths, color, opacity), {
     Type: "XObject",
     Subtype: "Form",
     FormType: 1,
@@ -425,6 +417,8 @@ function addInkAnnotation(pdfDoc, pdfPage, stroke, opts) {
     InkList: context.obj([context.obj(buildInkList(stroke, toPdf))]),
     C: context.obj([round(color.r), round(color.g), round(color.b)]),
     CA: opacity,
+    // The format has one width per annotation: the pen's nominal one. The
+    // pressure widths are in the appearance stream.
     BS: context.obj({ W: round(lineWidth), S: PDFName.of("S") }),
     F: ANNOT_FLAG_PRINT,
     T: PDFString.of(ANNOT_AUTHOR),
@@ -440,7 +434,6 @@ function addInkAnnotation(pdfDoc, pdfPage, stroke, opts) {
   // addAnnot() normalises /Annots, creating it when absent and appending when
   // the source PDF already carries annotations (form fields, existing comments).
   pdfPage.node.addAnnot(annotRef);
-  return true;
 }
 
 /**
@@ -547,23 +540,20 @@ export function addStrokeAnnotationsOnPage(
     if (!stroke.x || stroke.x.length < 2) continue;
     if (!strokeOverlapsPage(stroke, contentPageY, pageBottom)) continue;
 
-    if (
-      addInkAnnotation(pdfDoc, pdfPage, stroke, {
-        offsetX: contentPageX,
-        offsetY: contentPageY,
-        scaleX,
-        scaleY,
-        dispH,
-        rotation,
-        boxX,
-        boxY,
-        boxW,
-        boxH,
-        modified,
-      })
-    ) {
-      added++;
-    }
+    addInkAnnotation(pdfDoc, pdfPage, stroke, {
+      offsetX: contentPageX,
+      offsetY: contentPageY,
+      scaleX,
+      scaleY,
+      dispH,
+      rotation,
+      boxX,
+      boxY,
+      boxW,
+      boxH,
+      modified,
+    });
+    added++;
   }
 
   return added;

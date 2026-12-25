@@ -9,7 +9,7 @@
 import { inflateSync } from "node:zlib";
 import { degrees, PDFArray, PDFDict, PDFDocument, PDFName, PDFString } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getMarkerPalette, getThemePalette } from "../utils/noteRenderer.js";
+import { getMarkerPalette, getPressureWidth, getThemePalette } from "../utils/noteRenderer.js";
 import { downloadPdfBytes, exportNoteToPdf } from "./pdfExport.js";
 import { hexToRgb, resolveStrokeStyle, strokeOverlapsPage } from "./pdfInkAnnotations.js";
 
@@ -71,6 +71,18 @@ function makeStroke(xs, ys, overrides = {}) {
     pressure: xs.map(() => 0.5),
     ...overrides,
   };
+}
+
+/** Decompress a page's content stream to inspect its operators. */
+function contentStreamText(page) {
+  let raw = page.node.Contents();
+  if (raw.constructor.name === "PDFArray") raw = raw.lookup(0);
+  const buf = Buffer.from(raw.getContents());
+  try {
+    return inflateSync(buf).toString("latin1");
+  } catch {
+    return buf.toString("latin1");
+  }
 }
 
 // ── exportNoteToPdf ───────────────────────────────────────────────────────────
@@ -985,6 +997,66 @@ describe("stroke output mode", () => {
     expect(bs).toBeCloseTo(expected.lineWidth, 2);
   });
 
+  describe("pen pressure", () => {
+    const xs = [100, 200, 300, 400, 500, 600];
+    const ys = [100, 120, 100, 120, 100, 120];
+    const pressure = [0.2, 0.2, 0.2, 0.9, 0.9, 0.9];
+    const scale = Math.min(595 / 1200, 841 / 1697);
+    const pressureWidths = [0.2, 0.9].map((p) => getPressureWidth(p, 4) * scale);
+
+    /** Line widths set by a content stream, in order. */
+    const lineWidths = (ops) => [...ops.matchAll(/^([\d.]+) w$/gm)].map((m) => Number(m[1]));
+
+    function expectWidths(ops, expected) {
+      const widths = lineWidths(ops);
+      expect(widths).toHaveLength(expected.length);
+      for (const [i, w] of expected.entries()) expect(widths[i]).toBeCloseTo(w, 2);
+    }
+
+    async function exportOnPdfPage(stroke) {
+      await mockSourcePdf();
+      const note = makeNote({ pdfSource: "pdf-source", strokes: [stroke] });
+      const doc = await PDFDocument.load(await exportNoteToPdf(note, [pdfPageItem]));
+      const annots = getAnnots(doc, 0);
+      const form = annots[0].lookup(PDFName.of("AP")).lookup(PDFName.of("N"));
+      return { annots, ops: Buffer.from(form.getContents()).toString("latin1") };
+    }
+
+    async function exportPlain(stroke) {
+      const doc = await PDFDocument.load(
+        await exportNoteToPdf(makeNote({ strokes: [stroke] }), []),
+      );
+      return contentStreamText(doc.getPage(0));
+    }
+
+    it("varies the width of a pen stroke on a plain note", async () => {
+      expectWidths(await exportPlain(makeStroke(xs, ys, { width: 4, pressure })), pressureWidths);
+    });
+
+    it("varies the width inside a single annotation on an imported page", async () => {
+      const { annots, ops } = await exportOnPdfPage(makeStroke(xs, ys, { width: 4, pressure }));
+      expect(annots).toHaveLength(1);
+      expectWidths(ops, pressureWidths);
+    });
+
+    it("keeps markers at one width on both", async () => {
+      const marker = makeStroke(xs, ys, { type: "marker", width: 4, pressure });
+      expectWidths(await exportPlain(marker), [4 * scale]);
+      expectWidths((await exportOnPdfPage(marker)).ops, [4 * scale]);
+    });
+
+    it("does not clip the widest part of a stroke", async () => {
+      const stroke = makeStroke([100, 300, 500], [100, 100, 100], {
+        width: 40,
+        pressure: [1, 1, 1],
+      });
+      const { annots } = await exportOnPdfPage(stroke);
+      const rect = annots[0].lookup(PDFName.of("Rect"));
+      const height = rect.lookup(3).asNumber() - rect.lookup(1).asNumber();
+      expect(height).toBeGreaterThanOrEqual(getPressureWidth(1, 40) * scale);
+    });
+  });
+
   it("excludes deleted strokes from annotations", async () => {
     await mockSourcePdf();
     const note = makeNote({
@@ -1119,18 +1191,6 @@ describe("page geometry", () => {
     configure?.(srcDoc, page);
     const srcBytes = await srcDoc.save();
     getFile.mockResolvedValue({ arrayBuffer: () => Promise.resolve(srcBytes.buffer) });
-  }
-
-  /** Decompress a page's content stream to inspect its operators. */
-  function contentStreamText(page) {
-    let raw = page.node.Contents();
-    if (raw.constructor.name === "PDFArray") raw = raw.lookup(0);
-    const buf = Buffer.from(raw.getContents());
-    try {
-      return inflateSync(buf).toString("latin1");
-    } catch {
-      return buf.toString("latin1");
-    }
   }
 
   /** A pdf-page media item sized to the given displayed aspect ratio. */

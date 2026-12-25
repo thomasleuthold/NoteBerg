@@ -1,7 +1,7 @@
 {
   "name": "noteberg",
   "version": "0.5.45",
-  "build": 23,
+  "build": 26,
   "description": "A note-taking app supporting handwritten notes, text, and drawings",
   "type": "module",
   "scripts": {

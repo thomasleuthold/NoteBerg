@@ -1,6 +1,6 @@
 import { createQuickNote } from "./support/app.js";
 import { expect, test } from "./support/fixtures.js";
-import { expectVisiblySelected } from "./support/styles.js";
+import { expectVisiblySelected, lookOf } from "./support/styles.js";
 
 // The class that marks a control selected is set by JS (unit-tested). That it
 // LOOKS selected is CSS, which only a real browser applies — and which has
@@ -52,6 +52,16 @@ for (const theme of ["light", "dark"]) {
       await expectVisiblySelected(swatches.nth(1), swatches.nth(2), "selected colour swatch");
     });
 
+    test("scratch-out toggle", async ({ page }) => {
+      await page.click("#nc-tool-draw");
+      const toggle = page.locator(".note-canvas-toolbar__scratch-out-btn");
+      await expect(toggle).toHaveAttribute("aria-pressed", "true");
+      const on = await lookOf(toggle);
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-pressed", "false");
+      await expect.poll(() => lookOf(toggle)).not.toEqual(on);
+    });
+
     test("eraser modes", async ({ page }) => {
       await page.click("#nc-tool-eraser");
       const modes = page.locator(".note-canvas-toolbar__eraser-mode-btn");
@@ -73,3 +83,32 @@ for (const theme of ["light", "dark"]) {
     });
   });
 }
+
+test.describe("on a phone in landscape", () => {
+  test.use({ hasTouch: true, viewport: { width: 740, height: 360 } });
+
+  test("a finger scrolls the pen toolbar to its last button", async ({ page }) => {
+    await createQuickNote(page, "Landscape");
+    await page.click("#nc-tool-draw");
+    const toggle = page.locator(".note-canvas-toolbar__scratch-out-btn");
+    await expect(toggle).not.toBeInViewport();
+
+    const { x, y, width, height } = await page
+      .locator(".note-canvas-toolbar__pen-dialog")
+      .boundingBox();
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, touchY) =>
+      cdp.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: touchY === undefined ? [] : [{ x: x + width / 2, y: touchY }],
+      });
+    const from = y + height - 20;
+    await touch("touchStart", from);
+    for (let moved = 10; moved <= 180; moved += 10) await touch("touchMove", from - moved);
+    await touch("touchEnd");
+
+    await expect(toggle).toBeInViewport({ ratio: 0.99 });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  });
+});

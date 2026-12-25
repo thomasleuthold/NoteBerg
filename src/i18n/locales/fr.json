@@ -768,6 +768,8 @@
       "highlightTitle": "Surlignage {{num}}"
     },
     "penDialog": {
+      "scratchOutOn": "Effacer en gribouillant : activé (gribouillez sur l'encre avec le stylo pour l'effacer)",
+      "scratchOutOff": "Effacer en gribouillant : désactivé (les gribouillis restent de l'encre)",
       "lineWidth": "Épaisseur du trait : ",
       "color": "Couleur",
       "colorTitle": "Couleur {{num}}",

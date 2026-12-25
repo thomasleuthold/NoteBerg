@@ -12,72 +12,56 @@ NoteBerg : Notes manuscrites
 ## Description courte (80 caractères max.)
 
 ```
-Notes manuscrites et PDF au stylet - hors ligne, Nextcloud, Drive, OneDrive
+Carnet numérique & annoter PDF au stylet : hors ligne, privé, sans abonnement
 ```
 
 ## Description complète (4000 caractères max.)
 
 ```
-NoteBerg est une application de notes manuscrites pour votre stylet : écrivez à la main, annotez et modifiez des PDF et placez des zones de texte dans un même carnet - hors ligne d'abord, avec synchronisation optionnelle vers Nextcloud, Google Drive ou OneDrive. Open source, sans compte, sans publicité.
+NoteBerg est un carnet numérique gratuit et open source, une application de prise de notes conçue pour les notes manuscrites, l'annotation de PDF et le texte tapé sur tablettes et téléphones Android. Prenez des notes naturellement avec votre stylet ou S Pen, annotez vos PDF, enregistrez des notes vocales et organisez vos carnets pour les études, les cours, le travail ou les réunions — hors ligne d'abord, privé, sans pub et sans abonnement.
 
-NOTES MANUSCRITES AU STYLET
-- Écrivez naturellement avec un stylet actif ou un S Pen (sensibilité à la pression)
-- Stylo et surligneur personnalisables ; sélection au lasso (déplacer, redimensionner, pivoter, copier)
-- Détection automatique du stylet : le stylet écrit, un doigt défile, deux doigts zooment
-- Fonds lignés et quadrillés ; annuler/rétablir sans limite
+NOTES MANUSCRITES ET CROQUIS AU STYLET
+• Écriture naturelle comme sur papier avec stylet actif ou S Pen et sensibilité à la pression
+• Détection automatique du stylet et rejet de paume : écrivez ou dessinez au stylet, faites défiler d'un doigt et zoomez à deux doigts
+• Stylo, surligneur/marqueur et gomme aux couleurs personnalisables
+• Outil lasso pour sélectionner, déplacer, redimensionner, pivoter et copier vos notes manuscrites ou croquis
+• Modèles de papier ligné et quadrillé ; annuler et rétablir sans limite
 
-ANNOTATION ET ÉDITION DE PDF
-- Importez des PDF et annotez-les au stylo, au surligneur et avec des zones de texte
-- Modifiez les pages PDF : supprimez une page (vos notes restent sur une page blanche), insérez des pages blanches (A4/Letter, portrait/paysage) ou ajoutez des pages d'un autre PDF - tout est annulable
-- Exportez en PDF (A4/Letter, portrait/paysage) avec annotations vectorielles, cases à cocher et texte sélectionnable et consultable
+ANNOTATION, BALISAGE ET ÉDITEUR PDF
+• Importez des PDF et annotez supports de cours, documents ou formulaires au stylo, au surligneur et avec des zones de texte
+• Éditeur de pages PDF intégré : supprimez des pages (vos notes manuscrites restent sur une page blanche), insérez des pages blanches (A4 ou Letter, portrait ou paysage) ou ajoutez des pages d'un autre PDF — tout est annulable
+• Exportez et partagez vos notes en PDF avec annotations vectorielles, cases à cocher et texte sélectionnable et consultable
 
-SYNCHRONISATION FLEXIBLE - NEXTCLOUD, GOOGLE DRIVE OU ONEDRIVE (OPTIONNELLE)
-- Nextcloud auto-hébergé via WebDAV, connexion sécurisée (Login Flow v2) et partage de carnets optionnel (aperçu)
-- Google Drive ou OneDrive dans le dossier dédié de NoteBerg, chiffré en option sur votre appareil par phrase secrète avant envoi
-- Hors ligne d'abord ; les modifications faites sur plusieurs appareils fusionnent automatiquement
-- Vos mêmes notes sur Android, Windows, Linux et dans l'app NoteBerg pour Nextcloud
+TEXTE TAPÉ, MISE EN FORME ET TÂCHES
+• Touchez n'importe où sur une page ou un PDF pour ajouter une zone de texte déplaçable, alignée sur les lignes ou la grille
+• Combinez écriture manuscrite et texte tapé avec mise en forme enrichie, tableaux, polices, couleurs et listes de tâches
+• Marquez des notes manuscrites comme tâches avec statut, priorité et échéance ; filtrez et triez toutes vos tâches
 
-ZONES DE TEXTE, TEXTE ENRICHI ET TÂCHES
-- Touchez n'importe où sur la page (y compris sur PDF) pour créer une zone de texte, la déplacer, changer sa largeur et l'aligner sur la grille
-- Texte enrichi (mise en forme, tableaux, couleurs, tailles) et cases à cocher
-- Marquez des notes manuscrites comme tâches (nom, statut, priorité, échéance) ; filtrez et triez toutes vos tâches
+NOTES VOCALES ET SCANNER DE DOCUMENTS
+• Enregistrez de l'audio et des notes vocales directement dans une note pour vos cours ou réunions, avec niveau homogène
+• Scanner de documents intégré : le mode Document détoure la page en direct, redresse la perspective et atténue les ombres
+• Insérez des photos et images depuis l'appareil photo ou la galerie avec « Ajuster à la page »
 
-NUMÉRISER DES DOCUMENTS ET AJOUTER DES PHOTOS
-- Insérez des photos (appareil photo ou galerie), avec « Ajuster à la page »
-- Le mode Document détoure la page en direct, la redresse et atténue les ombres
-- Le recadrage en perspective trouve seul les coins de la page
+ORGANISER, RECHERCHER ET ÉCRITURE EN TEXTE (OCR)
+• Organisez vos carnets numériques avec des miniatures et une corbeille avec restauration
+• Recherche plein texte dans les titres, le texte tapé, les PDF et l'écriture reconnue
+• Reconnaissance d'écriture par IA optionnelle (écriture manuscrite en texte / OCR) via votre propre modèle de vision local (Ollama, LM Studio) ou cloud — désactivée par défaut, toujours manuelle, sans service intégré ni clé API fournie
 
-ENREGISTREMENT AUDIO
-- Enregistrez de l'audio directement dans une note, avec un niveau homogène sur chaque appareil
-
-ORGANISER ET RECHERCHER
-- Carnets avec miniatures ; corbeille avec restauration
-- Recherche plein texte dans les titres, le texte tapé, l'écriture reconnue et les PDF
-
-RECONNAISSANCE D'ÉCRITURE (OPTIONNELLE)
-- Transformez l'écriture manuscrite en texte consultable via un modèle de vision IA que vous configurez : local (LM Studio, Ollama) ou API cloud (OpenAI-compatible, Replicate)
-- Désactivée par défaut et lancée manuellement - rien n'est envoyé avant votre accord
-- Aucun service intégré ni clé API fournie - vous utilisez la vôtre
-
-CONFIDENTIALITÉ ET SÉCURITÉ
-- Vos notes restent sur votre appareil ; ni serveurs, ni comptes, ni suivi
-- Mot de passe maître optionnel (PBKDF2 + AES-256-GCM) chiffrant vos notes sur l'appareil, y compris PDF, images et enregistrements
-- Chiffrement de bout en bout optionnel par phrase secrète pour Google Drive et OneDrive
-- Identifiants de sync stockés dans l'Android Keystore, jamais en clair
-
-SAUVEGARDE ET RESTAURATION
-- Archive .zip complète (carnets, notes, images, PDF, audio), protégée par mot de passe en option (AES-256)
-- Aucun écrasement silencieux : les copies remplacées vont dans la corbeille
+HORS LIGNE D'ABORD, PRIVÉ ET SYNCHRONISATION FLEXIBLE
+• Toutes vos notes restent hors ligne sur votre appareil — sans compte, sans suivi, sans pub et sans abonnement
+• Synchronisation optionnelle avec Nextcloud auto-hébergé (WebDAV + Login Flow v2 et partage de carnets en aperçu), Google Drive ou OneDrive
+• Prenez des notes sur Android, Windows, Linux et l'application web Nextcloud avec fusion automatique
+• Chiffrement local optionnel (mot de passe maître, AES-256) et chiffrement de bout en bout par phrase secrète pour le cloud
+• Sauvegarde .zip protégée par mot de passe et restauration sans écraser silencieusement vos notes
 
 ET AUSSI
-- Mode sombre ; 9 langues (français, anglais, allemand, espagnol, italien, japonais, coréen, portugais, chinois)
+• Mode sombre et mode clair
+• 9 langues : français, anglais, allemand, espagnol, italien, japonais, coréen, portugais, chinois
+• Open source (licence MIT) : https://github.com/thomasleuthold/NoteBerg
 
-OPEN SOURCE
-NoteBerg est open source (licence MIT) : https://github.com/thomasleuthold/NoteBerg
-
-NoteBerg est en bêta sans audit de sécurité formel - évitez d'y stocker des données très sensibles. Retours et bugs bienvenus sur GitHub Issues.
+NoteBerg est en bêta sans audit de sécurité formel — évitez d'y stocker des données très sensibles. Retours et bugs bienvenus sur GitHub Issues.
 ```
 
 ## Mots-clés de cette fiche
 
-notes manuscrites, prise de notes, carnet, stylet, S Pen, annoter PDF, éditer PDF, Nextcloud, Google Drive, OneDrive, chiffré, hors ligne, auto-hébergé, WebDAV, numériser documents, reconnaissance d'écriture, zones de texte, open source, confidentialité.
+notes manuscrites, prise de notes, prendre des notes, carnet numérique, tablette Android, stylet, S Pen, rejet de paume, dessiner, croquis, modèles papier, annoter PDF, éditeur PDF, études, cours, travail, réunions, notes vocales, scanner de documents, reconnaissance d'écriture, écriture en texte, OCR, gratuit, sans pub, sans abonnement, privé, hors ligne, chiffré, Nextcloud, Google Drive, OneDrive, auto-hébergé, WebDAV, open source.

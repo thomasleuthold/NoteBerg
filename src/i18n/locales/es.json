@@ -768,6 +768,8 @@
       "highlightTitle": "Resaltado {{num}}"
     },
     "penDialog": {
+      "scratchOutOn": "Borrar garabateando: activado (garabatea sobre la tinta con el lápiz para borrarla)",
+      "scratchOutOff": "Borrar garabateando: desactivado (los garabatos se conservan como tinta)",
       "lineWidth": "Grosor de línea: ",
       "color": "Color",
       "colorTitle": "Color {{num}}",

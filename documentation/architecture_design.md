@@ -220,7 +220,9 @@ Parallel arrays rather than point objects: compact and fast to serialize.
 | `text` | text boxes; a tap on empty page starts one |
 | `insert-space` | shift content down |
 
-A stylus switches to `draw`. Pen presets (type, color, width) are saved per note
+A stylus switches to `draw`. In `draw`, scribbling over ink with a pen erases it
+(scratch-out); the pen toolbar switches this off, per device (`displayPrefs.js`).
+Pen presets (type, color, width) are saved per note
 in `penPresets`. Pipeline, rendering and undo: [note_editor_architecture.md](note_editor_architecture.md).
 
 ---
@@ -415,7 +417,7 @@ One setting for everything on the device (`encrypt_local_data`).
 | Platform | Details |
 |---|---|
 | Windows | WebView2; microphone pre-granted through the WebView2 profile (`SetPermissionState`, `PermissionRequested`); sidecar polled for readiness, URL via `get_recognition_url`; WASAPI audio; PDF save dialog via `rfd`; Credential Manager |
-| Android | plugins `AudioRecorderPlugin`, `DeviceKeyPlugin` (keystore), `PdfSavePlugin` (FileProvider + `ACTION_VIEW`), `BackupFilePlugin` (SAF); `patch-android` removes an auto-added `MODIFY_AUDIO_SETTINGS` permission; min SDK 24 |
+| Android | plugins `AudioRecorderPlugin`, `DeviceKeyPlugin` (keystore), `PdfSavePlugin` (FileProvider + `ACTION_VIEW`), `BackupFilePlugin` (SAF); `patch-android` removes an auto-added `MODIFY_AUDIO_SETTINGS` permission; min SDK 26 |
 | Nextcloud app | PHP app (`appinfo/`, `lib/`, `templates/`), id `noteberg`; Vite bundle served by `templates/index.php`; CSP allows `worker-src 'self' blob:`; recognition proxied by `lib/Controller/RecognitionController.php` (CORS, mixed content; API key stays server-side, per user); `just build-nc` → Vite → `occ integrity:sign-app` → signed tar.gz |
 
 ### What the Nextcloud app leaves out

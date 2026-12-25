@@ -768,6 +768,8 @@
       "highlightTitle": "강조 {{num}}"
     },
     "penDialog": {
+      "scratchOutOn": "덧칠하여 지우기: 켜짐 (펜으로 필기 위를 덧칠하면 지워짐)",
+      "scratchOutOff": "덧칠하여 지우기: 꺼짐 (덧칠이 필기로 남음)",
       "lineWidth": "선 굵기: ",
       "color": "색상",
       "colorTitle": "색상 {{num}}",

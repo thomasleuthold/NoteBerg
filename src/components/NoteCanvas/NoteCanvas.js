@@ -94,6 +94,7 @@ function _isAndroid() {
   return typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
 }
 
+import { getScratchOutEnabled, setScratchOutEnabled } from "../../modules/displayPrefs.js";
 import { HELP_IDS } from "../../modules/helpGuidance.js";
 import { computeTakeIn, editorView } from "../../modules/liveTakeIn.js";
 import { fitRectToPage } from "../../modules/pageGeometry.js";
@@ -395,6 +396,7 @@ export class NoteCanvas {
     this.eraserMode = "stroke"; // 'stroke' | 'part'
     this.eraserSize = 20; // diameter in screen pixels
     this.eraserHighlighterOnly = false;
+    this.scratchOutEnabled = getScratchOutEnabled(); // scribbling over ink in draw mode erases it
     this._partEraserOps = null; // Array of ops accumulated during a part-erase gesture
 
     // Bind methods
@@ -1059,6 +1061,11 @@ export class NoteCanvas {
         },
         onUndo: () => this.undo(),
         onRedo: () => this.redo(),
+        scratchOutEnabled: this.scratchOutEnabled,
+        onScratchOutChange: (enabled) => {
+          this.scratchOutEnabled = enabled;
+          setScratchOutEnabled(enabled);
+        },
         onEraserSettingsChange: ({ eraserMode, eraserSize, eraserHighlighterOnly }) => {
           if (eraserMode !== undefined) {
             this.eraserMode = eraserMode;
@@ -3439,7 +3446,7 @@ export class NoteCanvas {
     // Check for scratch-out gesture (only in draw mode)
     if (this.mode === "draw" && this.strokeManager.currentStroke) {
       const stroke = this.strokeManager.currentStroke;
-      if (this._isScratchGesture(stroke)) {
+      if (this.scratchOutEnabled && this._isScratchGesture(stroke)) {
         this._handleScratchErase(stroke);
         this.strokeManager.cancelCurrentStroke();
         this.renderer.forceRedraw(); // Clear the gesture stroke from screen

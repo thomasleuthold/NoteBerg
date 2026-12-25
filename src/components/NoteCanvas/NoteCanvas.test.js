@@ -830,6 +830,31 @@ describe("NoteCanvas Class", () => {
         expect.any((await import("./commands/index.js")).EraseStrokesCommand),
       );
     });
+
+    it("keeps the scribble as ink when scratch-out is switched off", async () => {
+      await noteCanvas.load("note-1");
+      const { NoteToolbar } = await import("./NoteToolbar.js");
+      const { onScratchOutChange } = NoteToolbar.mock.calls.at(-1)[2];
+      onScratchOutChange(false);
+      expect(localStorage.getItem("scratch_out_eraser")).toBe("false");
+
+      const isScratch = vi.spyOn(noteCanvas, "_isScratchGesture").mockReturnValue(true);
+      const erase = vi.spyOn(noteCanvas, "_handleScratchErase").mockImplementation(() => {});
+      const scribble = () => {
+        noteCanvas._onStrokeStart({ x: 55, y: 55, pressure: 0.5, pointerType: "pen" });
+        noteCanvas._onStrokeEnd();
+      };
+
+      noteCanvas._setMode("draw");
+      scribble();
+      expect(erase).not.toHaveBeenCalled();
+      expect(noteCanvas.strokeManager.endStroke).toHaveBeenCalled();
+
+      onScratchOutChange(true);
+      scribble();
+      expect(isScratch).toHaveBeenCalled();
+      expect(erase).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("Initialization & Loading", () => {
