@@ -1774,12 +1774,49 @@ describe("etags of compressed responses (WebDAV)", () => {
     expect(saved.title).toBe("New");
   });
 
+  it("saves a note when the server's GET etag carries a -zstd suffix", async () => {
+    // Caddy's `encode` (the reverse proxy inside Nextcloud AIO) appends "-zstd"
+    // to the etag of a compressed body; the file's real etag does not have it.
+    server.seedJson("/NoteBerg/notebooks/nb-a/notes/n1.json", {
+      id: "n1",
+      notebookId: "nb-a",
+      title: "Old",
+      modified: 1,
+    });
+    const base = fetchImpl;
+    const ifMatches = [];
+    fetchImpl = async (url, options) => {
+      if (options?.method === "PUT" && options.headers?.["If-Match"]) {
+        ifMatches.push(options.headers["If-Match"]);
+      }
+      const res = await base(url, options);
+      if ((options?.method ?? "GET") !== "GET" || !res.headers) return res;
+      const etag = res.headers.get("etag");
+      return {
+        ...res,
+        headers: {
+          get: (n) => (n.toLowerCase() === "etag" ? etag?.replace(/"$/, '-zstd"') : null),
+        },
+      };
+    };
+
+    await storage.getNote("n1");
+    await storage.updateNote("n1", { title: "New" });
+
+    const saved = JSON.parse(server.files.get("/NoteBerg/notebooks/nb-a/notes/n1.json").content);
+    expect(saved.title).toBe("New");
+    expect(ifMatches.length).toBeGreaterThan(0);
+    for (const ifMatch of ifMatches) expect(ifMatch).not.toContain("-zstd");
+  });
+
   it("strips quotes, the weak marker and compression suffixes", async () => {
     const { bareEtag } = await import("./storage.webdav.js");
     expect(bareEtag('"abc"')).toBe("abc");
     expect(bareEtag('W/"abc"')).toBe("abc");
     expect(bareEtag('"abc-gzip"')).toBe("abc");
     expect(bareEtag('"abc-br"')).toBe("abc");
+    expect(bareEtag('"abc-zstd"')).toBe("abc");
+    expect(bareEtag('W/"abc-zstd"')).toBe("abc");
     expect(bareEtag(null)).toBeUndefined();
   });
 });
