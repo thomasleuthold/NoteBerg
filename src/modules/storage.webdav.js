@@ -63,7 +63,7 @@ async function _readTombstoneWithEtag(path) {
   });
   if (res.status === 404) return { tombstone: createEmptyTombstone(), etag: null };
   if (!res.ok) throw new Error(`DAV GET ${path} failed: ${res.status}`);
-  const etag = res.headers.get("etag")?.replace(/"/g, "") ?? null;
+  const etag = bareEtag(res.headers.get("etag")) ?? null;
   // A tombstone that exists but cannot be parsed must abort the operation —
   // replacing it with an empty one would wipe the deletion history and make
   // deleted notes resurrect on other devices.
