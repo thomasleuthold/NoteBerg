@@ -1774,12 +1774,180 @@ describe("etags of compressed responses (WebDAV)", () => {
     expect(saved.title).toBe("New");
   });
 
+  it("saves a note when the server's GET etag carries a -zstd suffix", async () => {
+    // Caddy's `encode` (the reverse proxy inside Nextcloud AIO) appends "-zstd"
+    // to the etag of a compressed body; the file's real etag does not have it.
+    server.seedJson("/NoteBerg/notebooks/nb-a/notes/n1.json", {
+      id: "n1",
+      notebookId: "nb-a",
+      title: "Old",
+      modified: 1,
+    });
+    const base = fetchImpl;
+    const ifMatches = [];
+    fetchImpl = async (url, options) => {
+      if (options?.method === "PUT" && options.headers?.["If-Match"]) {
+        ifMatches.push(options.headers["If-Match"]);
+      }
+      const res = await base(url, options);
+      if ((options?.method ?? "GET") !== "GET" || !res.headers) return res;
+      const etag = res.headers.get("etag");
+      return {
+        ...res,
+        headers: {
+          get: (n) => (n.toLowerCase() === "etag" ? etag?.replace(/"$/, '-zstd"') : null),
+        },
+      };
+    };
+
+    await storage.getNote("n1");
+    await storage.updateNote("n1", { title: "New" });
+
+    const saved = JSON.parse(server.files.get("/NoteBerg/notebooks/nb-a/notes/n1.json").content);
+    expect(saved.title).toBe("New");
+    expect(ifMatches.length).toBeGreaterThan(0);
+    for (const ifMatch of ifMatches) expect(ifMatch).not.toContain("-zstd");
+  });
+
+  // What the client tracks after a read must be the file's real etag as well:
+  // the live check and the next save both compare it with what the server says.
+  const ZSTD_NOTE = "/NoteBerg/notebooks/nb-a/notes/n1.json";
+
+  /** Seed a note and serve every GET etag with a "-zstd" suffix; PROPFIND stays bare. */
+  function serveNoteWithZstdEtags() {
+    server.seedJson(ZSTD_NOTE, { id: "n1", notebookId: "nb-a", title: "Old", modified: 1 });
+    const base = fetchImpl;
+    const puts = [];
+    fetchImpl = async (url, options) => {
+      if (options?.method === "PUT" && url.includes("/n1.json")) puts.push(options.headers);
+      const res = await base(url, options);
+      if ((options?.method ?? "GET") !== "GET" || !res.headers) return res;
+      const etag = res.headers.get("etag");
+      return {
+        ...res,
+        headers: {
+          get: (n) => (n.toLowerCase() === "etag" ? etag?.replace(/"$/, '-zstd"') : null),
+        },
+      };
+    };
+    return puts;
+  }
+
+  it("sees no remote change after reading a note whose GET etag carries a -zstd suffix", async () => {
+    serveNoteWithZstdEtags();
+    const realEtag = server.files.get(ZSTD_NOTE).etag;
+
+    await storage.getNote("n1");
+
+    // Strict: a check that could not tell would throw instead of reading as null
+    expect(await storage.remoteNoteChange("n1", { strict: true })).toBeNull();
+    expect(server.files.get(ZSTD_NOTE).etag).toBe(realEtag);
+  });
+
+  it("saves locally, without a merge, after reading a note whose GET etag carries a -zstd suffix", async () => {
+    const puts = serveNoteWithZstdEtags();
+    const realEtag = server.files.get(ZSTD_NOTE).etag;
+    const sources = [];
+    const listener = (e) => sources.push(e.detail?.source);
+    window.addEventListener("datachange", listener);
+
+    await storage.getNote("n1");
+    await storage.updateNote("n1", { title: "New" });
+    window.removeEventListener("datachange", listener);
+
+    // Nobody else wrote: one conditional PUT against the real etag, and the
+    // editor is told "local", not "merge"
+    expect(sources).toEqual(["local"]);
+    expect(puts.map((h) => h["If-Match"])).toEqual([`"${realEtag}"`]);
+    expect(JSON.parse(server.files.get(ZSTD_NOTE).content).title).toBe("New");
+  });
+
+  // The tombstone is read and written back with If-Match, like a note. Once it
+  // is large enough to be compressed, its GET etag carries the suffix too.
+  const TOMBSTONE = "/NoteBerg/notebooks/nb-a/_tombstones.json";
+
+  /** Seed a tombstone whose real etag is "abc", and serve its GET etag as `served`. */
+  function serveTombstoneEtagAs(served) {
+    server.seed(TOMBSTONE, {
+      isCollection: false,
+      content: JSON.stringify({
+        notes: [{ id: "n-earlier", deletedAt: new Date().toISOString() }],
+        media: [],
+        notebooks: [],
+      }),
+      etag: "abc",
+    });
+    const base = fetchImpl;
+    const puts = [];
+    fetchImpl = async (url, options) => {
+      const isTombstone = url.includes("/nb-a/_tombstones.json");
+      if (isTombstone && options?.method === "PUT") puts.push(options.headers?.["If-Match"]);
+      const res = await base(url, options);
+      if (!isTombstone || (options?.method ?? "GET") !== "GET" || res.status !== 200) return res;
+      return {
+        ...res,
+        headers: { get: (n) => (n.toLowerCase() === "etag" ? served : null) },
+      };
+    };
+    return puts;
+  }
+
+  function tombstonedNoteIds() {
+    return JSON.parse(server.files.get(TOMBSTONE).content).notes.map((t) => t.id);
+  }
+
+  it("deletes a note for good when the tombstone's GET etag carries a -zstd suffix", async () => {
+    seedNoteWithMedia();
+    const puts = serveTombstoneEtagAs('"abc-zstd"');
+
+    await storage.permanentlyDeleteNote("n1");
+
+    expect(puts).toEqual(['"abc"']);
+    expect(tombstonedNoteIds()).toEqual(["n-earlier", "n1"]);
+    expect(server.files.has("/NoteBerg/notebooks/nb-a/notes/n1.json")).toBe(false);
+  });
+
+  it("deletes a note for good when the tombstone's GET etag carries a -gzip suffix", async () => {
+    seedNoteWithMedia();
+    const puts = serveTombstoneEtagAs('"abc-gzip"');
+
+    await storage.permanentlyDeleteNote("n1");
+
+    expect(puts).toEqual(['"abc"']);
+    expect(tombstonedNoteIds()).toEqual(["n-earlier", "n1"]);
+  });
+
+  it("moves a note when the old notebook's tombstone has a weak etag with a -zstd suffix", async () => {
+    seedNoteWithMedia();
+    const puts = serveTombstoneEtagAs('W/"abc-zstd"');
+
+    await storage.moveNote("n1", "nb-b");
+
+    expect(puts).toEqual(['"abc"']);
+    expect(tombstonedNoteIds()).toEqual(["n-earlier", "n1"]);
+    expect(server.files.has("/NoteBerg/notebooks/nb-b/notes/n1.json")).toBe(true);
+    expect(server.files.has("/NoteBerg/notebooks/nb-a/notes/n1.json")).toBe(false);
+  });
+
+  it("still updates a tombstone whose GET etag is plain", async () => {
+    seedNoteWithMedia();
+    const puts = serveTombstoneEtagAs('"abc"');
+
+    await storage.permanentlyDeleteNote("n1");
+
+    expect(puts).toEqual(['"abc"']);
+    expect(tombstonedNoteIds()).toEqual(["n-earlier", "n1"]);
+  });
+
   it("strips quotes, the weak marker and compression suffixes", async () => {
     const { bareEtag } = await import("./storage.webdav.js");
     expect(bareEtag('"abc"')).toBe("abc");
     expect(bareEtag('W/"abc"')).toBe("abc");
     expect(bareEtag('"abc-gzip"')).toBe("abc");
     expect(bareEtag('"abc-br"')).toBe("abc");
+    expect(bareEtag('"abc-deflate"')).toBe("abc");
+    expect(bareEtag('"abc-zstd"')).toBe("abc");
+    expect(bareEtag('W/"abc-zstd"')).toBe("abc");
     expect(bareEtag(null)).toBeUndefined();
   });
 });

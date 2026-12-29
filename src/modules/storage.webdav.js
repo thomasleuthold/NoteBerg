@@ -63,7 +63,7 @@ async function _readTombstoneWithEtag(path) {
   });
   if (res.status === 404) return { tombstone: createEmptyTombstone(), etag: null };
   if (!res.ok) throw new Error(`DAV GET ${path} failed: ${res.status}`);
-  const etag = res.headers.get("etag")?.replace(/"/g, "") ?? null;
+  const etag = bareEtag(res.headers.get("etag")) ?? null;
   // A tombstone that exists but cannot be parsed must abort the operation —
   // replacing it with an empty one would wipe the deletion history and make
   // deleted notes resurrect on other devices.
@@ -182,15 +182,16 @@ function davUrl(path) {
 
 /**
  * The bare etag of a response: quotes, the weak marker and the "-gzip" / "-br"
- * suffix web servers append to a compressed body are removed. Without that last
- * step a GET's etag never matches the file's real one, and every If-Match
- * built from it fails with 412.
+ * / "-deflate" / "-zstd" suffix web servers append to a compressed body are
+ * removed ("-zstd" comes from Caddy's `encode`, the reverse proxy inside
+ * Nextcloud AIO). Without that last step a GET's etag never matches the file's
+ * real one, and every If-Match built from it fails with 412.
  */
 export function bareEtag(value) {
   return value
     ?.replace(/^W\//, "")
     .replace(/"/g, "")
-    .replace(/-(gzip|br|deflate)$/, "");
+    .replace(/-(gzip|br|deflate|zstd)$/, "");
 }
 
 function _responseEtag(res) {

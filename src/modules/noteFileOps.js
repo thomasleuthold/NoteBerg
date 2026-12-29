@@ -51,7 +51,7 @@ export function bareEtag(value) {
   return value
     ?.replace(/^W\//, "")
     .replace(/"/g, "")
-    .replace(/-(gzip|br|deflate)$/, "");
+    .replace(/-(gzip|br|deflate|zstd)$/, "");
 }
 
 function responseEtag(res) {
