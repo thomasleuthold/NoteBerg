@@ -1809,6 +1809,59 @@ describe("etags of compressed responses (WebDAV)", () => {
     for (const ifMatch of ifMatches) expect(ifMatch).not.toContain("-zstd");
   });
 
+  // What the client tracks after a read must be the file's real etag as well:
+  // the live check and the next save both compare it with what the server says.
+  const ZSTD_NOTE = "/NoteBerg/notebooks/nb-a/notes/n1.json";
+
+  /** Seed a note and serve every GET etag with a "-zstd" suffix; PROPFIND stays bare. */
+  function serveNoteWithZstdEtags() {
+    server.seedJson(ZSTD_NOTE, { id: "n1", notebookId: "nb-a", title: "Old", modified: 1 });
+    const base = fetchImpl;
+    const puts = [];
+    fetchImpl = async (url, options) => {
+      if (options?.method === "PUT" && url.includes("/n1.json")) puts.push(options.headers);
+      const res = await base(url, options);
+      if ((options?.method ?? "GET") !== "GET" || !res.headers) return res;
+      const etag = res.headers.get("etag");
+      return {
+        ...res,
+        headers: {
+          get: (n) => (n.toLowerCase() === "etag" ? etag?.replace(/"$/, '-zstd"') : null),
+        },
+      };
+    };
+    return puts;
+  }
+
+  it("sees no remote change after reading a note whose GET etag carries a -zstd suffix", async () => {
+    serveNoteWithZstdEtags();
+    const realEtag = server.files.get(ZSTD_NOTE).etag;
+
+    await storage.getNote("n1");
+
+    // Strict: a check that could not tell would throw instead of reading as null
+    expect(await storage.remoteNoteChange("n1", { strict: true })).toBeNull();
+    expect(server.files.get(ZSTD_NOTE).etag).toBe(realEtag);
+  });
+
+  it("saves locally, without a merge, after reading a note whose GET etag carries a -zstd suffix", async () => {
+    const puts = serveNoteWithZstdEtags();
+    const realEtag = server.files.get(ZSTD_NOTE).etag;
+    const sources = [];
+    const listener = (e) => sources.push(e.detail?.source);
+    window.addEventListener("datachange", listener);
+
+    await storage.getNote("n1");
+    await storage.updateNote("n1", { title: "New" });
+    window.removeEventListener("datachange", listener);
+
+    // Nobody else wrote: one conditional PUT against the real etag, and the
+    // editor is told "local", not "merge"
+    expect(sources).toEqual(["local"]);
+    expect(puts.map((h) => h["If-Match"])).toEqual([`"${realEtag}"`]);
+    expect(JSON.parse(server.files.get(ZSTD_NOTE).content).title).toBe("New");
+  });
+
   // The tombstone is read and written back with If-Match, like a note. Once it
   // is large enough to be compressed, its GET etag carries the suffix too.
   const TOMBSTONE = "/NoteBerg/notebooks/nb-a/_tombstones.json";
@@ -1892,6 +1945,7 @@ describe("etags of compressed responses (WebDAV)", () => {
     expect(bareEtag('W/"abc"')).toBe("abc");
     expect(bareEtag('"abc-gzip"')).toBe("abc");
     expect(bareEtag('"abc-br"')).toBe("abc");
+    expect(bareEtag('"abc-deflate"')).toBe("abc");
     expect(bareEtag('"abc-zstd"')).toBe("abc");
     expect(bareEtag('W/"abc-zstd"')).toBe("abc");
     expect(bareEtag(null)).toBeUndefined();

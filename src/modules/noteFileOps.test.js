@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bareEtag, writeNote } from "./noteFileOps.js";
 
-const URL = "https://cloud.test/remote.php/dav/files/u/NoteBerg/notebooks/nb-a/notes/n1.json";
+const NOTE_URL = "https://cloud.test/remote.php/dav/files/u/NoteBerg/notebooks/nb-a/notes/n1.json";
 
 /** A server holding one note file with etag "abc"; GET answers with `getEtag`. */
 function stubServer(getEtag) {
@@ -35,7 +35,7 @@ function stubServer(getEtag) {
 
 const save = () =>
   writeNote({
-    url: URL,
+    url: NOTE_URL,
     headers: {},
     id: "n1",
     notebookId: "nb-a",

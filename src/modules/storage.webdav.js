@@ -182,10 +182,10 @@ function davUrl(path) {
 
 /**
  * The bare etag of a response: quotes, the weak marker and the "-gzip" / "-br"
- * / "-zstd" suffix web servers append to a compressed body are removed ("-zstd"
- * comes from Caddy's `encode`, the reverse proxy inside Nextcloud AIO). Without
- * that last step a GET's etag never matches the file's real one, and every
- * If-Match built from it fails with 412.
+ * / "-deflate" / "-zstd" suffix web servers append to a compressed body are
+ * removed ("-zstd" comes from Caddy's `encode`, the reverse proxy inside
+ * Nextcloud AIO). Without that last step a GET's etag never matches the file's
+ * real one, and every If-Match built from it fails with 412.
  */
 export function bareEtag(value) {
   return value
